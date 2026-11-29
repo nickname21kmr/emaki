@@ -57,6 +57,8 @@ describe('范围的定义', () => {
   it('在电脑屏幕上弹东西的命令在 desktop 里，ui 只剩「标记看过」；设备管理全在 devices 里', () => {
     expect(byName.get('library.reveal')?.scope).toBe('desktop');
     expect(byName.get('system.pickFolder')?.scope).toBe('desktop');
+    // 开机启动、重启、退出 Emaki：也只在这台电脑上
+    for (const n of ['system.autostart', 'system.setAutostart', 'system.restart', 'system.quit']) expect(byName.get(n)?.scope, n).toBe('desktop');
     expect(DEFINITIONS.filter((d) => d.scope === 'ui').map((d) => d.name)).toEqual(['catalog.markSeen']);
     expect(DEFINITIONS.filter((d) => d.scope === 'devices').map((d) => d.name)).toEqual([
       ...DEVICE_COMMANDS,
@@ -226,6 +228,10 @@ describe('devices、desktop 怎么也调不了', () => {
       { method: 'GET', url: '/api/queries/access.status' },
       { method: 'POST', url: `/api/images/${f.id('i1')}/reveal`, payload: {} },
       { method: 'POST', url: '/api/system/pick-folder', payload: {} },
+      { method: 'GET', url: '/api/system/autostart' },
+      { method: 'PUT', url: '/api/system/autostart', payload: { enabled: true } },
+      { method: 'POST', url: '/api/system/restart', payload: {} },
+      { method: 'POST', url: '/api/system/quit', payload: {} },
     ] as const;
     for (const c of calls) {
       const res = await f.app.inject({ ...c, headers: auth });

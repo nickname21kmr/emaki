@@ -75,6 +75,8 @@ npm run dev
 
 想像桌面程序那样用：双击「创建桌面快捷方式.cmd」，桌面上会多一个「Emaki 絵巻」图标。从它打开是一个单独的窗口（没有地址栏），关掉窗口就退出。需要装有 Edge 或 Chrome。
 
+想开机就在后台跑着（手机、平板随时连得上）：设置 →「开机启动」打开「登录 Windows 后在后台启动」。它在「启动」文件夹里放一个快捷方式，登录后 Emaki 在后台启动、不开窗口，输出写在数据目录的 `logs/emaki.log`；要用时照常从桌面图标或浏览器打开，重启、退出也在这一节。只支持 Windows。
+
 国内 `npm install` 慢的话，先运行 `npm config set registry https://registry.npmmirror.com`。
 
 从装 Node.js 开始的详细步骤（带截图）见 [docs/DEPLOY.md](docs/DEPLOY.md)。

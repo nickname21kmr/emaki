@@ -11,6 +11,7 @@ import { DanbooruSection } from './components/DanbooruSection';
 import { DedupeSection } from './components/DedupeSection';
 import { JobsSection } from './components/JobsSection';
 import { LibrarySection } from './components/LibrarySection';
+import { StartupSection } from './components/StartupSection';
 import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { SettingsToc } from './components/SettingsToc';
 import { TaggerSection } from './components/TaggerSection';
@@ -105,6 +106,8 @@ function renderSection(id: SectionId, settings: Settings, stats: GetStatsRespons
       return <AppearanceSection ui={settings.ui} />;
     case 'jobs':
       return <JobsSection />;
+    case 'startup':
+      return <StartupSection />;
     case 'phone':
       return <PhoneAccessSection />;
     case 'assistant':
