@@ -16,6 +16,7 @@ import { clampPan, zoomAround, type Zoom, type ZoomApi, type ZoomBounds } from '
 import type { LightboxRect } from '@/lib/stores';
 import { stagePadding, useViewport } from '@/lib/viewport';
 import { wantsFull } from './cache';
+import { patchable } from '@/lib/points';
 
 export type StageMeta = Pick<ImageItem, 'width' | 'height' | 'rating' | 'dominantColor' | 'fileName'> & Partial<Pick<ImageItem, 'modifiedAt' | 'fileVersion'>>;
 
@@ -60,7 +61,10 @@ function fitBox(meta: StageMeta | undefined, availW: number, availH: number) {
  * 原图按「停没停稳」挂（settled，见 cache.ts 的 wantsFull）：停稳以后当前张和前进方向的那一张才挂，挂上就留着；
  * 按住方向键快翻时每一格只有缩略图（垫一层网格里现成的 480，再叠 960）。
  */
-export function Stage({
+/** 看图器的大图是内部点 component:lightbox.Stage（第 3 层插件能改，lib/points.tsx） */
+export const Stage = patchable('component:lightbox.Stage', StageView);
+
+function StageView({
   index,
   count,
   slide,

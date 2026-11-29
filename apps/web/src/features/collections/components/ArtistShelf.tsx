@@ -6,6 +6,7 @@ import { useGridBox } from '@/components/media/ImageGrid';
 import { Thumb } from '@/components/media/Thumb';
 import { formatCount } from '@/lib/format';
 import { ARTIST_GRID, artistGridLayout } from './artistGrid';
+import { useCountUnit } from '@/lib/countUnit';
 
 const leaveScrollAlone = () => {};
 
@@ -80,6 +81,8 @@ export function ArtistShelf({ list }: { list: Artist[] }) {
 
 /** 一位画师的卡片。memo：滚动时虚拟列表整个重渲染，已经在画面里的卡片不用跟着重画 */
 const ArtistCard = memo(function ArtistCard({ artist: a }: { artist: Artist }) {
+  // 张数后面写的字：插件能改（「一个作品算一张」写「件」），内置是「张」
+  const unit = useCountUnit();
   return (
     <div role="listitem">
       <Link to={`/gallery?artist=${encodeURIComponent(a.tag)}`} className="group block focus-visible:outline-none">
@@ -92,7 +95,7 @@ const ArtistCard = memo(function ArtistCard({ artist: a }: { artist: Artist }) {
           {a.name}
         </div>
         <div className="truncate text-xs text-fg-muted">
-          <span className="tabular">{formatCount(a.imageCount)} 张</span>
+          <span className="tabular">{formatCount(a.imageCount)} {unit}</span>
           {/* 有推特显示账号；名字是日文名时再给出标签，方便对照 */}
           <span className="ml-1.5 text-fg-subtle">{a.twitter ? `@${a.twitter}` : a.name !== a.tag.replace(/_/g, ' ') ? a.tag : ''}</span>
         </div>

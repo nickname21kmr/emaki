@@ -84,6 +84,8 @@ const RULES: Record<ChangeType, Rule> = {
   'evidence.changed': EVERYTHING,
   'visibility.changed': EVERYTHING,
   'library.opened': EVERYTHING,
+  // 插件开关、补丁加上撤掉：张数的数法（term:count.unit）都可能变；图的标签不变
+  'plugins.changed': NOT_TAG_COUNTS,
 
   'root.modeChanged': NOT_TAG_COUNTS,
   'image.kindChanged': NOT_TAG_COUNTS,

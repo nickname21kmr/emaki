@@ -6,6 +6,7 @@ import { performance } from 'node:perf_hooks';
  * 整份重建在真实库上要 0.6–1 秒，所以不是每次写入都整份失效（propagation/cacheScope.ts 定范围）：
  * 收藏、分级只在改到现在的封面图时失效；归类、原创只重算涉及的角色和作品的张数（封面等下一次整份重建再重挑）；
  * 进角色页「看过了」只重算那个角色的「+N」。其余变化照旧整份失效。
+ * 「一张」按 readmodel/terms.ts 的 COUNT_UNIT（内部点 term:count.unit，第 3 层插件能改）；整份重建和定向重算用同一个计数键。
  */
 import { searchKey, type CharacterSource, type FocusPoint, type Rating } from '@emaki/shared';
 import { hashString, hslToHex } from '../../util/color.ts';
@@ -15,7 +16,7 @@ import type { CacheScope } from '../../propagation/cacheScope.ts';
 import type { SqliteContext } from './context.ts';
 import { localDay } from './softCache.ts';
 import { DAY, iso, RECENT_DAYS } from './sql.ts';
-import { ART_KINDS_SQL, ILLUSTRATION } from '../../readmodel/terms.ts';
+import { ART_KINDS_SQL, COUNT_UNIT, COUNT_UNIT_POINT, ILLUSTRATION } from '../../readmodel/terms.ts';
 
 export interface CharacterRec {
   id: number;
@@ -93,6 +94,8 @@ interface Tracking {
   charsOfImage: Map<number, number[]>;
   /** 编目的规模（catalogShape） */
   catalog: string;
+  /** 建的时候用的计数键（插件改了张数怎么数，定向重算就不能和旧数拼在一起） */
+  unit: string;
 }
 
 /**
@@ -111,10 +114,12 @@ function catalogShape(db: SqliteContext['db']): string {
     .get() as string;
 }
 
+/** 按计数键数（term:count.unit）：when = '1' 是全部 */
+const countBy = (unit: string, when: string) => (when === '1' ? `COUNT(DISTINCT ${unit})` : `COUNT(DISTINCT CASE WHEN ${when} THEN ${unit} END)`);
 /** 角色的插画张数、最近入库、30 天内张数、「+N」；scoped = 只算 @ids 里的角色（走 character_id 的索引） */
-const charStatsSql = (scoped: boolean) => `SELECT ic.character_id AS id, COUNT(*) AS image_count, MAX(i.added_at) AS last_added_at,
-        SUM(i.added_at >= @cutoff) AS recent_count,
-        SUM(i.added_at > COALESCE(c.last_seen_at, @cutoff)) AS new_count
+const charStatsSql = (unit: string, scoped: boolean) => `SELECT ic.character_id AS id, ${countBy(unit, '1')} AS image_count, MAX(i.added_at) AS last_added_at,
+        ${countBy(unit, 'i.added_at >= @cutoff')} AS recent_count,
+        ${countBy(unit, 'i.added_at > COALESCE(c.last_seen_at, @cutoff)')} AS new_count
  FROM image_characters ic
  JOIN v_illust_images i ON i.id = ic.image_id
  JOIN characters c ON c.id = ic.character_id
@@ -124,14 +129,14 @@ const charStatsSql = (scoped: boolean) => `SELECT ic.character_id AS id, COUNT(*
 const charOtherSql = (scoped: boolean) => `SELECT ic.character_id AS id, COUNT(*) AS n FROM image_characters ic
  JOIN v_counted_images i ON i.id = ic.image_id
  WHERE NOT ${ILLUSTRATION}${scoped ? ' AND ic.character_id IN (SELECT value FROM json_each(@ids))' : ''} GROUP BY ic.character_id`;
-/** 作品的三个数，一遍数完 */
-const WORK_COUNTS = `COALESCE(SUM(${ILLUSTRATION}), 0) AS image_count, COALESCE(SUM(${ILLUSTRATION} AND i.added_at >= @cutoff), 0) AS recent_count,
+/** 作品的三个数，一遍数完；插画张数和 30 天内按计数键数，非插画照旧一张算一张 */
+const workCounts = (unit: string) => `${countBy(unit, ILLUSTRATION)} AS image_count, ${countBy(unit, `${ILLUSTRATION} AND i.added_at >= @cutoff`)} AS recent_count,
         COALESCE(SUM(NOT ${ILLUSTRATION}), 0) AS other_count`;
 /** 全部作品：v_image_works（UNION 视图）只扫一遍。以前插画和非插画各扫一遍，合计约 210 ms，现在约 140 ms */
-const WORK_STATS_SQL = `SELECT w.work_id AS id, ${WORK_COUNTS}
+const workStatsSql = (unit: string) => `SELECT w.work_id AS id, ${workCounts(unit)}
  FROM v_image_works w JOIN v_counted_images i ON i.id = w.image_id GROUP BY w.work_id`;
 /** 一部作品：先按作品的索引找出它的图 */
-const WORK_STATS_ONE_SQL = `SELECT ${WORK_COUNTS} FROM v_counted_images i
+const workStatsOneSql = (unit: string) => `SELECT ${workCounts(unit)} FROM v_counted_images i
  WHERE i.id IN (SELECT image_id FROM v_image_works WHERE work_id = @work)`;
 
 interface CharStats {
@@ -166,6 +171,11 @@ export class Derived {
     private readonly ctx: SqliteContext,
     private readonly softMs: () => number = () => 0,
   ) {}
+
+  /** 计数键（内部点 term:count.unit，插件能改）：每次现取，插件开关之后马上按新的数 */
+  private unit(): string {
+    return this.ctx.points.wrap(COUNT_UNIT_POINT, COUNT_UNIT)('i');
+  }
 
   invalidate(soft = false): void {
     if (soft && this.data) this.softStale = true;
@@ -243,7 +253,7 @@ export class Derived {
    */
   private applyPending(data: DerivedData, track: Tracking): boolean {
     const db = this.ctx.db;
-    if (catalogShape(db) !== track.catalog) return false;
+    if (catalogShape(db) !== track.catalog || this.unit() !== track.unit) return false;
     const { links, original, seen } = this.pending;
     // 和这份缓存建的时候同一个时间口径
     const cutoff = iso(data.builtAt - RECENT_DAYS * DAY);
@@ -269,7 +279,7 @@ export class Derived {
     const characters: CharacterRec[] = [];
     if (charIds.length) {
       const ids = JSON.stringify(charIds);
-      const stats = new Map((db.prepare(charStatsSql(true)).all({ cutoff, ids }) as CharStats[]).map((r) => [r.id, r]));
+      const stats = new Map((db.prepare(charStatsSql(this.unit(), true)).all({ cutoff, ids }) as CharStats[]).map((r) => [r.id, r]));
       const other = new Map((db.prepare(charOtherSql(true)).all({ ids }) as { id: number; n: number }[]).map((r) => [r.id, r.n]));
       const seenAt = new Map(
         db.prepare('SELECT id, last_seen_at FROM characters WHERE id IN (SELECT value FROM json_each(?))').raw().all(ids) as [number, string | null][],
@@ -312,10 +322,10 @@ export class Derived {
       recentImageCount: st?.recent_count ?? 0,
     });
     if (workIds.size > RECOUNT_WORKS_EACH) {
-      const all = new Map((db.prepare(WORK_STATS_SQL).all({ cutoff }) as (WorkStats & { id: number })[]).map((r) => [r.id, r]));
+      const all = new Map((db.prepare(workStatsSql(this.unit())).all({ cutoff }) as (WorkStats & { id: number })[]).map((r) => [r.id, r]));
       for (const w of data.works.values()) works.push(counted(w, all.get(w.id)));
     } else {
-      const one = db.prepare(WORK_STATS_ONE_SQL);
+      const one = db.prepare(workStatsOneSql(this.unit()));
       for (const wid of workIds) {
         const w = data.works.get(wid);
         if (!w) return false;
@@ -341,6 +351,9 @@ export class Derived {
     const db = this.ctx.db;
     const cutoff = iso(now - RECENT_DAYS * DAY);
     const catalog = catalogShape(db);
+    // 张数按「排名的张数怎么数」（内部点 term:count.unit）：内置是一张图算一张（COUNT(DISTINCT i.id)，和 COUNT(*) 一样多），
+    // 「一个作品算一张」这类插件把同一个投稿的组图算成一张。只用在角色、作品的张数、最近 30 天、+N 上
+    const unit = this.unit();
 
     // A 基础行
     const charRows = db
@@ -375,7 +388,7 @@ export class Derived {
     }[];
 
     // B 角色统计
-    const charStats = new Map((db.prepare(charStatsSql(false)).all({ cutoff }) as CharStats[]).map((r) => [r.id, r]));
+    const charStats = new Map((db.prepare(charStatsSql(unit, false)).all({ cutoff }) as CharStats[]).map((r) => [r.id, r]));
 
     // B' 非插画张数（漫画、截图等）
     const charOther = new Map((db.prepare(charOtherSql(false)).all() as { id: number; n: number }[]).map((r) => [r.id, r.n]));
@@ -447,7 +460,7 @@ export class Derived {
     );
 
     // E 作品统计：插画张数、30 天内张数、非插画张数一遍数完
-    const workStats = new Map((db.prepare(WORK_STATS_SQL).all({ cutoff }) as (WorkStats & { id: number })[]).map((r) => [r.id, r]));
+    const workStats = new Map((db.prepare(workStatsSql(unit)).all({ cutoff }) as (WorkStats & { id: number })[]).map((r) => [r.id, r]));
 
     // F 作品的角色数：只数有插画的角色，和角色列表的默认口径一致（只在漫画等里出现的另算，见 otherOnlyCount）
     const workCharCount = new Map<number, number>();
@@ -629,7 +642,7 @@ export class Derived {
         }
     }
 
-    const track: Tracking = { coverIds: new Set(coverIds), charsOfImage, catalog };
+    const track: Tracking = { coverIds: new Set(coverIds), charsOfImage, catalog, unit };
     for (const w of works.values()) for (const c of w.covers) track.coverIds.add(c.imageId);
     return { data: { characters, works, builtAt: now }, track };
   }

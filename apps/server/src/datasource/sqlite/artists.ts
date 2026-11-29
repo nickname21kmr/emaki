@@ -6,6 +6,7 @@ import type { Artist, ID, ImageArtist, Rating } from '@emaki/shared';
 import type { Db } from '../../db/connection.ts';
 import { artistGroups, type ArtistMeta } from '../../services/danbooru/artistNames.ts';
 import { toId } from './sql.ts';
+import { COUNT_UNIT } from '../../readmodel/terms.ts';
 
 function loadMeta(db: Db): Map<string, ArtistMeta> {
   const rows = db.prepare('SELECT name, display, names, twitter, alias_of FROM danbooru_artists WHERE not_found = 0').all() as {
@@ -83,18 +84,19 @@ export function tagNames(db: Db, tags: string[]): string[] {
   return tags.map((t) => meta.get(t)?.display ?? pretty(t));
 }
 
-export function listArtists(db: Db): Artist[] {
+/** unit：一张图的计数键的 SQL（内部点 term:count.unit，readmodel/terms.ts 的 COUNT_UNIT）；键相同的算一张 */
+export function listArtists(db: Db, unit = COUNT_UNIT('i')): Artist[] {
   const meta = loadMeta(db);
   const links = loadLinks(db);
   const groups = artistGroups(db.prepare('SELECT DISTINCT artist FROM image_artists').pluck().all() as string[], meta, links);
   const rows = db
     .prepare(
-      `SELECT ia.artist, ia.score, i.id, i.dominant_color, i.rating, i.width, i.height
+      `SELECT ia.artist, ia.score, i.id, ${unit} AS unit, i.dominant_color, i.rating, i.width, i.height
        FROM image_artists ia JOIN v_illust_images i ON i.id = ia.image_id`,
     )
-    .all() as { artist: string; score: number; id: number; dominant_color: string | null; rating: Rating; width: number; height: number }[];
+    .all() as { artist: string; score: number; id: number; unit: number; dominant_color: string | null; rating: Rating; width: number; height: number }[];
 
-  const byGroup = new Map<string, { ids: Set<number>; tags: Set<string>; best: (typeof rows)[number] | null }>();
+  const byGroup = new Map<string, { units: Set<number>; tags: Set<string>; best: (typeof rows)[number] | null }>();
   // 封面：全年龄优先，再按分数
   const better = (a: (typeof rows)[number], b: (typeof rows)[number] | null): boolean => {
     if (!b) return true;
@@ -105,8 +107,8 @@ export function listArtists(db: Db): Artist[] {
   for (const r of rows) {
     const g = groups.get(r.artist) ?? r.artist;
     let e = byGroup.get(g);
-    if (!e) byGroup.set(g, (e = { ids: new Set(), tags: new Set(), best: null }));
-    e.ids.add(r.id);
+    if (!e) byGroup.set(g, (e = { units: new Set(), tags: new Set(), best: null }));
+    e.units.add(r.unit);
     e.tags.add(r.artist);
     if (better(r, e.best)) e.best = r;
   }
@@ -129,7 +131,7 @@ export function listArtists(db: Db): Artist[] {
       tags: [...e.tags],
       aliases: [...aliases].slice(0, 30),
       twitter: m?.twitter ?? null,
-      imageCount: e.ids.size,
+      imageCount: e.units.size,
       cover: b ? { id: toId(b.id) as ID, dominantColor: b.dominant_color ?? '#888888', rating: b.rating, width: b.width, height: b.height } : null,
       manual: links.has(tag) || [...e.tags].some((t) => links.has(t)),
     });
@@ -157,11 +159,12 @@ function artistsStamp(db: Db): string {
  * cached 是结果缓存里 'artists' 那一格（库里有变化时整格丢掉）；格子里另记着算的时候的 artistsStamp，对不上就重算。
  * 命中时返回的是同一个数组，HTTP 层的序列化结果也跟着复用
  */
-export function listArtistsCached(db: Db, cached: (compute: () => unknown) => unknown): Artist[] {
-  const stamp = artistsStamp(db);
-  const memo = cached(() => ({ stamp, list: listArtists(db) })) as { stamp: string; list: Artist[] };
+export function listArtistsCached(db: Db, cached: (compute: () => unknown) => unknown, unit = COUNT_UNIT('i')): Artist[] {
+  // 计数键也算进去：插件改了张数怎么数，缓存里按旧口径数的不能再用
+  const stamp = `${artistsStamp(db)}|${unit}`;
+  const memo = cached(() => ({ stamp, list: listArtists(db, unit) })) as { stamp: string; list: Artist[] };
   if (memo.stamp !== stamp) {
-    memo.list = listArtists(db);
+    memo.list = listArtists(db, unit);
     memo.stamp = stamp;
   }
   return memo.list;

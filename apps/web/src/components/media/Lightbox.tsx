@@ -1,10 +1,12 @@
-import type { ContentKind, ID } from '@emaki/shared';
+import type { ContentKind, ID, ImageDetail } from '@emaki/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pause, PanelRight, Play, Shapes, X } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Dialog as D } from 'radix-ui';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useLocation, useNavigate, useNavigationType } from 'react-router';
+import { Slot, useEntryHotkey } from '@/blocks/Slot';
+import { shortcutOf } from '@/blocks/slots';
 import { api, imageUrl } from '@/lib/api';
 import { blurLabel, blurReason } from '@/lib/blur';
 import { formatCount } from '@/lib/format';
@@ -27,6 +29,7 @@ import { useImageActions } from './lightbox/useImageActions';
 import { useZoomPan } from '@/lib/pager/zoom';
 import { EASE_OUT } from '@/lib/motion';
 import { AssistantDarkroomSlot, AssistantLightboxButton } from '@/features/assistant/AssistantLauncher';
+import { PluginLightboxButtons } from '@/features/plugins/PluginLinks';
 import { closeAssistant, useAssistantDock, useViewportWidth } from '@/features/assistant/dock';
 import { isNarrow, useViewport } from '@/lib/viewport';
 
@@ -337,15 +340,16 @@ function LightboxView({
   };
   useHotkey('arrowleft', guard(() => go(-1)), { repeat: true });
   useHotkey('arrowright', guard(() => go(1)), { repeat: true });
-  useHotkey('i', guard(sheetMode ? toggleSheet : toggleInfo));
+  // 按钮的快捷键登记在按钮的条目上（blocks/slots.ts 的 key）：按钮上的提示、按键一处定，条目不画时按键也不响应
+  useEntryHotkey('lightbox.info', guard(sheetMode ? toggleSheet : toggleInfo));
   // 改动的快捷键和信息面板的按钮一样按这台设备的能力（IMAGE_ACTION_NEEDS）
-  useHotkey('f', guard(actions.toggleFavorite), { enabled: actions.allow.favorite });
-  useHotkey('e', guard(actions.exclude), { enabled: actions.allow.exclude });
-  useHotkey('o', guard(actions.toggleOriginal), { enabled: actions.allow.original });
+  useEntryHotkey('lightbox.favorite', guard(actions.toggleFavorite), { enabled: actions.allow.favorite });
+  useEntryHotkey('lightbox.exclude', guard(actions.exclude), { enabled: actions.allow.exclude });
+  useEntryHotkey('lightbox.original', guard(actions.toggleOriginal), { enabled: actions.allow.original });
   // 和信息面板的「回收站」按钮是同一个动作：原地停一下再换下一张，Ctrl+Z 撤销，按住不连删
   useHotkey('delete', guard(actions.trash), { enabled: actions.allow.trash });
   const [kindOpen, setKindOpen] = useState(false);
-  useHotkey('c', guard(() => setKindOpen(true)), { enabled: !!base && !kindOpen && actions.allow.kind });
+  useEntryHotkey('lightbox.kind', guard(() => setKindOpen(true)), { enabled: !!base && !kindOpen && actions.allow.kind });
 
   // 翻页键（和阅读器同一组）。这些键在控件上本来有用，确定归看图器（ownsPageKey）才拦默认行为；held = 按住时连着触发
   const tabbing = useTabbing();
@@ -362,8 +366,8 @@ function LightboxView({
   const jump = (i: number) => useLightbox.setState({ index: i, originRect: null, pendingNext: false });
   useHotkey('pagedown', pageKey(() => go(1)), PAGE_KEY);
   useHotkey(['pageup', 'shift+space'], pageKey(() => go(-1)), PAGE_KEY);
-  // 空格：平时是下一张，放映时是暂停 / 继续
-  useHotkey('space', pageKey(slideshow ? () => setPaused((p) => !p) : () => go(1), !slideshow), PAGE_KEY);
+  // 空格登记在「暂停 / 继续放映」这一条上（blocks/slots.ts）：放映时暂停 / 继续，平时是下一张（和阅读器一样）
+  useEntryHotkey('lightbox.slideshow', slideshow ? pageKey(() => setPaused((p) => !p), false) : pageKey(() => go(1)), PAGE_KEY);
   useHotkey('home', pageKey(() => jump(0), false), PAGE_KEY);
   // End 只在整个列表都载入了才有：后面还有没载入的页时，「最后一张」只能是已载入的最后一张，和顶栏的总数对不上
   useHotkey('end', pageKey(() => jump(useLightbox.getState().ids.length - 1), false), { ...PAGE_KEY, enabled: !hasMore });
@@ -459,6 +463,7 @@ function LightboxView({
           kindOpen={kindOpen}
           onKindOpenChange={setKindOpen}
           onSetKind={actions.setKind}
+          detail={detail}
         />
 
         <Stage
@@ -616,6 +621,7 @@ function TopBar({
   kindOpen,
   onKindOpenChange,
   onSetKind,
+  detail,
 }: {
   index: number;
   total: number;
@@ -635,6 +641,8 @@ function TopBar({
   kindOpen: boolean;
   onKindOpenChange: (open: boolean) => void;
   onSetKind: (kind: ContentKind | 'auto') => void;
+  /** 这张图的详情（装的插件的按钮看来源；还没到时不画它们） */
+  detail: ImageDetail | undefined;
 }) {
   return (
     <div
@@ -654,33 +662,51 @@ function TopBar({
         {fileName && <span className="truncate text-[13px] text-white/55 compact:hidden">{fileName}</span>}
       </div>
       <div className="pointer-events-auto flex shrink-0 items-center gap-1">
-        {playing !== undefined && (
-          <LbButton label={playing ? '暂停放映' : '继续放映'} shortcut="Space" onClick={onTogglePlay}>
-            {playing ? <Pause /> : <Play />}
-          </LbButton>
-        )}
-        {kind && (
-          <KindMenu
-            label="把这张归入"
-            current={kind}
-            align="end"
-            open={kindOpen}
-            onOpenChange={onKindOpenChange}
-            onSelect={onSetKind}
-            trigger={
-              <LbButton label="归入…" shortcut="C" active={kindOpen}>
-                <Shapes />
+        {/* 按钮按登记的顺序（blocks/slots.ts 的 lightbox.toolbar） */}
+        <Slot
+          id="lightbox.toolbar"
+          plugins={<PluginLightboxButtons detail={detail} />}
+          render={{
+            'lightbox.slideshow': () =>
+              playing !== undefined && (
+                <LbButton label={playing ? '暂停放映' : '继续放映'} shortcut={shortcutOf('lightbox.slideshow')} onClick={onTogglePlay}>
+                  {playing ? <Pause /> : <Play />}
+                </LbButton>
+              ),
+            'lightbox.kind': () =>
+              kind && (
+                <KindMenu
+                  label="把这张归入"
+                  current={kind}
+                  align="end"
+                  open={kindOpen}
+                  onOpenChange={onKindOpenChange}
+                  onSelect={onSetKind}
+                  trigger={
+                    <LbButton label="归入…" shortcut={shortcutOf('lightbox.kind')} active={kindOpen}>
+                      <Shapes />
+                    </LbButton>
+                  }
+                />
+              ),
+            'lightbox.assistant': () => <AssistantLightboxButton />,
+            'lightbox.info': () => (
+              <LbButton
+                label={sheet ? (panelOpen ? '收起信息' : '展开信息') : panelOpen ? '收起信息' : '显示信息'}
+                shortcut={shortcutOf('lightbox.info')}
+                active={panelOpen}
+                onClick={onTogglePanel}
+              >
+                <PanelRight />
               </LbButton>
-            }
-          />
-        )}
-        <AssistantLightboxButton />
-        <LbButton label={sheet ? (panelOpen ? '收起信息' : '展开信息') : panelOpen ? '收起信息' : '显示信息'} shortcut="I" active={panelOpen} onClick={onTogglePanel}>
-          <PanelRight />
-        </LbButton>
-        <LbButton label="关闭" shortcut="Esc" onClick={onClose}>
-          <X />
-        </LbButton>
+            ),
+            'lightbox.close': () => (
+              <LbButton label="关闭" shortcut={shortcutOf('lightbox.close')} onClick={onClose}>
+                <X />
+              </LbButton>
+            ),
+          }}
+        />
       </div>
     </div>
   );
