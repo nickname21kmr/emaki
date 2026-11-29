@@ -57,14 +57,11 @@ export function pixivPageOf(relPath: string): { postId: string; page: number } |
   return m ? { postId: m[1]!, page: Number(m[2]) } : null;
 }
 
-/**
- * 两个文件是同一个 Pixiv 作品的不同页（都是原图名、投稿号一样、页码不一样）。作品里有内容完全相同的几页（重复的空白页、封面）时，
- * 它们是不同的页，不是重复：导入不跳过（domain/library/import.ts），「重复」不报（services/dedupe/），「已下载」各算一张（queries/pixivPosts.ts）
- */
-export function otherPixivPage(a: string, b: string): boolean {
+/** 两个文件是同一个 Pixiv 作品的同一页（都是原图名、投稿号和页码都一样；「 (1)」这类副本后缀不算） */
+export function samePixivPage(a: string, b: string): boolean {
   const x = pixivPageOf(a);
   const y = pixivPageOf(b);
-  return !!x && !!y && x.postId === y.postId && x.page !== y.page;
+  return !!x && !!y && x.postId === y.postId && x.page === y.page;
 }
 
 /** relPath 用正斜杠，包含目录（目录名是作者名的线索） */

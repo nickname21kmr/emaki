@@ -78,8 +78,12 @@ export interface ImportImagesBody {
   rootId: ID;
   /** Relative destination folder; empty string means the root itself. */
   dir: string;
-  /** modifiedAt：入库后的文件改成这个修改时间（手机上传保留手机上的时间，docs/mobile.md 5.4）；不给就是复制时的时间 */
-  files: { path: string; fileName?: string; modifiedAt?: string }[];
+  /**
+   * modifiedAt：入库后的文件改成这个修改时间（手机上传保留手机上的时间，docs/mobile.md 5.4）；不给就是复制时的时间。
+   * copies：这份内容在一起放进来的这一组（一个 Pixiv 作品的各页）里出现几次，图库里已经有这么多份就算已经有了；不给是 1（有一份就算）。
+   * 插件整个作品一起放进来时由宿主算（services/plugins/runtime/host.ts，domain/library/import.ts 的 pageCopies）
+   */
+  files: { path: string; fileName?: string; modifiedAt?: string; copies?: number }[];
   /** Only set when the user wants to keep both versions of a same-named file. */
   keepBoth?: boolean;
 }

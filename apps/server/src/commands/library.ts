@@ -480,7 +480,7 @@ export const libraryCommands = [
   defineCommand({
     name: 'library.import',
     summary:
-      '把下载好的本地图片新增入库（每次 1–20 张，每张最多 128 MiB）：完全相同的复用已有 id；重名默认返回 needs_confirm，keepBoth 保留两个版本。撤销把新增的副本移到回收站，下载的文件保留',
+      '把下载好的本地图片新增入库（每次 1–20 张，每张最多 128 MiB）：完全相同的复用已有 id（files[].copies：这份内容这一组里要几份，同一个 Pixiv 作品里一模一样的几页，不给是 1）；重名默认返回 needs_confirm，keepBoth 保留两个版本。撤销把新增的副本移到回收站，下载的文件保留',
     input: ImportImagesInput,
     scope: 'import',
     undoable: true,

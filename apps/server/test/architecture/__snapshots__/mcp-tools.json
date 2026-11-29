@@ -1379,6 +1379,11 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 200
+              },
+              "copies": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
               }
             },
             "required": [

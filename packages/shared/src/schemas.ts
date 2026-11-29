@@ -259,7 +259,13 @@ export const ImportImagesInput = z.object({
   dir: z.string().max(200).default(''),
   keepBoth: z.boolean().optional(),
   files: z
-    .array(z.object({ path: z.string().min(1).max(4000), fileName: z.string().min(1).max(200).optional() }))
+    .array(
+      z.object({
+        path: z.string().min(1).max(4000),
+        fileName: z.string().min(1).max(200).optional(),
+        copies: z.number().int().min(1).max(1000).optional(),
+      }),
+    )
     .min(1)
     .max(20),
 });

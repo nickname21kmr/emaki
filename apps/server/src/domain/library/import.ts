@@ -14,7 +14,7 @@ import { isImageFile, isoFromMs, toAbs } from '../../services/fs/paths.ts';
 import { probeImage } from '../../services/image/probe.ts';
 import { htmlAnimationCache } from '../../services/image/htmlAnimation.ts';
 import { ComicAreas } from '../../services/classify/comicAreas.ts';
-import { otherPixivPage, parseSource } from '../../services/source/parseSource.ts';
+import { parseSource, pixivPageOf, samePixivPage } from '../../services/source/parseSource.ts';
 import { assertRecyclable } from '../../services/trash/driveType.ts';
 import { moveToRecycleBin, type TrashImpl } from '../../services/trash/recycleBin.ts';
 import type { SqliteContext } from '../../datasource/sqlite/context.ts';
@@ -82,6 +82,26 @@ export async function imageBytes(file: string) {
   } finally { await handle.close(); }
 }
 
+/**
+ * 一起放进来的这一组里，每个文件的内容要几份：同一个 Pixiv 作品（原图名 <投稿号>_p<页>）里内容一模一样的几页（重复的空白页、封面）
+ * 各算一份，其余都是 1。插件把整个作品一起放进来时由宿主算好放进 files[].copies（一次 library.import 最多 20 张，看不到整个作品）
+ */
+export function pageCopies(files: readonly { fileName: string; sha: string }[]): number[] {
+  const pages = new Map<string, Set<number>>();
+  const keyOf = (f: { fileName: string; sha: string }) => {
+    const p = pixivPageOf(f.fileName);
+    return p ? { key: `${p.postId}:${f.sha}`, page: p.page } : null;
+  };
+  for (const f of files) {
+    const k = keyOf(f);
+    if (k) (pages.get(k.key) ?? pages.set(k.key, new Set()).get(k.key)!).add(k.page);
+  }
+  return files.map((f) => {
+    const k = keyOf(f);
+    return k ? pages.get(k.key)!.size : 1;
+  });
+}
+
 /** File publication and INSERT run without yielding, like the existing move API. */
 export async function importImages(ctx: SqliteContext, body: ImportImagesBody, options: {
   trashImpl?: TrashImpl;
@@ -104,12 +124,14 @@ export async function importImages(ctx: SqliteContext, body: ImportImagesBody, o
       const { root, abs: folder } = destination(ctx, body.rootId, dir);
       const duplicates = ctx.db.prepare(`SELECT i.id,i.rel_path,r.path FROM images i JOIN library_roots r ON r.id=i.root_id
         WHERE i.sha256=? AND ${VISIBLE} ORDER BY i.id`).all(sha) as { id: number; rel_path: string; path: string }[];
-      // 同一个 Pixiv 作品里内容完全相同的另一页（重复的空白页、封面）不算已经有了：照常放进来，作品的页才齐
-      const existing = duplicates.find(r => {
-        if (otherPixivPage(name, r.rel_path)) return false;
+      const same = duplicates.filter(r => {
         try { const f=toAbs(r.path,r.rel_path); return statSync(f).size === bytes.length && sha256Buffer(readFileSync(f)) === sha; }
         catch { return false; }
       });
+      // 已经有了：这一页本身在（同一个作品的同一页），或者这份内容已经有 copies 份。
+      // copies 是这份内容在这一组里出现几次（同一个 Pixiv 作品里一模一样的几页：重复的空白页、封面，pageCopies）：
+      // 只按份数算、不按页码，作者删了一页、后面的页码都挪了一位时，整个作品再下也不会把挪了位的每一页再存一份（2026-11-29）
+      const existing = same.find(r => samePixivPage(name, r.rel_path)) ?? (same.length >= (file.copies ?? 1) ? same[0] : undefined);
       if (existing) {
         items.push({ path: file.path, status: 'existing', imageId: String(existing.id), absPath: toAbs(existing.path, existing.rel_path) });
         continue;

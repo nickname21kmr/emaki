@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { otherPixivPage, parseSource, pixivPageOf } from './parseSource.ts';
+import { parseSource, pixivPageOf, samePixivPage } from './parseSource.ts';
 
 const MD5 = '0123456789abcdef0123456789abcdef';
 const pixiv = (postId: string, artist?: string) => ({
@@ -140,10 +140,10 @@ describe('Pixiv 原图名的页码', () => {
     expect(pixivPageOf(name)).toEqual(expected);
   });
 
-  it('同一个作品的不同页才算「另一页」', () => {
-    expect(otherPixivPage('a/1234_p0.png', 'b/1234_p1.jpg')).toBe(true);
-    expect(otherPixivPage('1234_p1.png', '1234_p1 (1).png')).toBe(false);
-    expect(otherPixivPage('1234_p0.png', '5678_p1.png')).toBe(false);
-    expect(otherPixivPage('1234_p0.png', 'Artist - Title (1234) p1.png')).toBe(false);
+  it('同一个作品的同一页：投稿号、页码都一样，副本后缀不算；别的命名不认', () => {
+    expect(samePixivPage('a/1234_p1.png', 'b/1234_p1 (1).jpg')).toBe(true);
+    expect(samePixivPage('a/1234_p0.png', 'b/1234_p1.jpg')).toBe(false);
+    expect(samePixivPage('1234_p0.png', '5678_p0.png')).toBe(false);
+    expect(samePixivPage('1234_p1.png', 'Artist - Title (1234) p1.png')).toBe(false);
   });
 });

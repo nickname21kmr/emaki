@@ -8,6 +8,7 @@ import { animationHtml } from '../../../test/helpers/htmlAnimation.ts';
 import { SqliteDataSource } from '../../../test/helpers/client.ts';
 import Fastify from 'fastify';
 import { registryRoutes } from '../../http/routes.ts';
+import { pageCopies } from './import.ts';
 
 let dir:string, lib:string, downloads:string, rootId:string, ds:SqliteDataSource;
 let image:Buffer;
@@ -58,21 +59,34 @@ it('exact duplicates reuse IDs; different contents with the same name require a 
   expect(await readFile(path.join(lib,'image.png'))).toEqual(image);
 });
 
-it('同一个 Pixiv 作品里内容完全相同的另一页照常放进来；同一页再下、别的作品里的同一张、认不出页码的照旧算已经有了',async()=>{
+it('同一个 Pixiv 作品里内容完全相同的几页：按 copies 各存一份；同一页再下、页码挪了位、别的作品和命名都算已经有了',async()=>{
+  type F={path:string;fileName?:string;copies?:number};
+  const runC=(files:F[])=>ds.importImages({rootId,dir:'Pixiv',files});
   const p3=item(await run([{path:await source('6006_p3.png')}],'Pixiv'));
   expect(p3.status).toBe('imported');
-  // 作品里第 7 页和第 3 页一模一样（重复的空白页）：是另一页，放进来
-  const p7=item(await run([{path:await source('6006_p7.png')}],'Pixiv'));
-  expect(p7.status).toBe('imported');expect(p7.imageId).not.toBe(p3.imageId);
+  // 单独放进来、没说要几份：有一份就算已经有了（手机上传、助手导入照旧）
+  expect(item(await run([{path:await source('6006_p7.png')}],'Pixiv')).status).toBe('existing');
+  // 整个作品一起放进来：第 3、7 页一模一样（重复的空白页），这份内容要两份——第 3 页已经在，第 7 页放进来
+  const both=await runC([{path:await source('6006_p3.png'),copies:2},{path:await source('6006_p7.png'),copies:2}]);
+  expect(both.items.map(i=>i.status)).toEqual(['existing','imported']);
   expect(await readdir(path.join(lib,'Pixiv'))).toEqual(['6006_p3.png','6006_p7.png']);
   // 整个作品再下一遍：两页都已经有了
-  const again=await run([{path:await source('6006_p3.png')},{path:await source('6006_p7.png')}],'Pixiv');
+  const again=await runC([{path:await source('6006_p3.png'),copies:2},{path:await source('6006_p7.png'),copies:2}]);
   expect(again.items.map(i=>i.status)).toEqual(['existing','existing']);
-  expect(again.items.map(i=>i.status!=='failed' && i.imageId)).toEqual([p3.imageId,p7.imageId]);
+  // 作者删了前面一页，页码都往前挪了一位（第 2、6 页是原来的第 3、7 页）：份数已经够了，不再存
+  const shifted=await runC([{path:await source('6006_p2.png'),copies:2},{path:await source('6006_p6.png'),copies:2}]);
+  expect(shifted.items.map(i=>i.status)).toEqual(['existing','existing']);
   // 别的作品、别的命名的同一张：已经有了
   for(const name of ['7007_p0.png','Artist - Title (6006) p9.png','blank.png'])
     expect((await run([{path:await source(name)}],'Pixiv')).items[0]!.status).toBe('existing');
   expect(await readdir(path.join(lib,'Pixiv'))).toEqual(['6006_p3.png','6006_p7.png']);
+});
+
+it('pageCopies：同一个 Pixiv 作品里同样内容的页数；别的作品、认不出页码的都是 1',()=>{
+  expect(pageCopies([
+    {fileName:'1234_p0.png',sha:'a'},{fileName:'1234_p1.png',sha:'b'},{fileName:'1234_p2.png',sha:'a'},
+    {fileName:'5678_p0.png',sha:'a'},{fileName:'x.png',sha:'a'},{fileName:'1234_p0 (1).png',sha:'a'},
+  ])).toEqual([2,1,2,1,1,2]);
 });
 
 it('asks about unindexed same-name files and reports per-file validation failures',async()=>{
