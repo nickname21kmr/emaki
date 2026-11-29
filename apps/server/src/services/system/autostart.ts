@@ -8,10 +8,12 @@
  * - 资源管理器里看得到、删得掉；任务管理器「启动应用」里的禁用记在 StartupApproved\StartupFolder，这里读出来如实显示，
  *   在这里重新打开时一起解除禁用。
  * - 跟着这次的启动方式：npm run dev 起的（dev-watch.mjs 设 EMAKI_LAUNCHER=dev）登记 --background --dev，开机后照样跑 npm run dev。
- * 快捷方式要用 COM（WScript.Shell）读写，走 PowerShell；输出设成 UTF-8，中文路径不乱码。只做 Windows。
+ * 快捷方式走 PowerShell 读写：Add-Type 编译 ShellLink.cs（IShellLinkW，全程 Unicode）；不用 WScript.Shell 的 CreateShortcut，
+ * 它按系统的 ANSI 代码页转路径和参数，装不下的字保存时报错或者悄悄变成「?」（英文系统的 CI 上撞到过）。输出设成 UTF-8。只做 Windows。
  */
 import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AutostartStatus, LaunchInfo } from '@emaki/shared';
 import { config } from '../../config.ts';
@@ -77,6 +79,7 @@ type Action = { action: 'status' } | { action: 'enable'; shortcut: Shortcut; ico
 /** 一段 PowerShell：先按 action 改，再报现状（JSON） */
 export function shortcutScript(a: Action, where: Where = {}): string {
   const cfg = JSON.stringify({
+    cs: fileURLToPath(new URL('./ShellLink.cs', import.meta.url)),
     name: where.name ?? SHORTCUT_NAME,
     dir: where.dir ?? null,
     action: a.action,
@@ -96,13 +99,10 @@ export function shortcutScript(a: Action, where: Where = {}): string {
     "$dir = if ($c.dir) { $c.dir } else { [Environment]::GetFolderPath('Startup') }",
     '$path = Join-Path $dir $c.name',
     "$approved = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder'",
-    '$shell = New-Object -ComObject WScript.Shell',
+    'Add-Type -LiteralPath $c.cs',
     "if ($c.action -eq 'enable') {",
-    '  $s = $shell.CreateShortcut($path)',
-    '  $s.TargetPath = $c.target; $s.Arguments = $c.args; $s.WorkingDirectory = $c.cwd',
     // 7：最小化运行
-    '  $s.WindowStyle = 7; $s.IconLocation = $c.icon + \',0\'; $s.Description = $c.description',
-    '  $s.Save()',
+    '  [EmakiShellLink]::Save($path, $c.target, $c.args, $c.cwd, $c.icon, $c.description, 7)',
     // 任务管理器里禁用过：在这里重新打开就是要它启动
     '  Remove-ItemProperty -LiteralPath $approved -Name $c.name -ErrorAction SilentlyContinue',
     "} elseif ($c.action -eq 'disable') {",
@@ -110,7 +110,7 @@ export function shortcutScript(a: Action, where: Where = {}): string {
     '  Remove-ItemProperty -LiteralPath $approved -Name $c.name -ErrorAction SilentlyContinue',
     '}',
     '$r = @{ path = $path; exists = [bool](Test-Path -LiteralPath $path); disabled = $false }',
-    'if ($r.exists) { $s = $shell.CreateShortcut($path); $r.target = $s.TargetPath; $r.args = $s.Arguments }',
+    'if ($r.exists) { $l = [EmakiShellLink]::Read($path); $r.target = $l[0]; $r.args = $l[1] }',
     // 第一个字节的最低位是 1：禁用了（02 开着，03 禁用）
     '$v = (Get-ItemProperty -LiteralPath $approved -Name $c.name -ErrorAction SilentlyContinue).($c.name)',
     'if ($v -and $v.Length -gt 0) { $r.disabled = (($v[0] -band 1) -eq 1) }',
