@@ -32,12 +32,15 @@ describe('开机启动：登记什么', () => {
     expect(judge(found({ args: `${want.args} --dev` }), want).other).toContain('--dev');
   });
 
-  it('PowerShell 脚本：参数整个是 JSON，单引号写两遍；打开时最小化运行、解除任务管理器里的禁用', () => {
+  it('PowerShell 脚本：参数整个是 JSON，单引号写两遍；用 ShellLink.cs 读写（不用 WScript.Shell），最小化运行、解除任务管理器里的禁用', () => {
     const s = shortcutScript({ action: 'enable', shortcut: { ...want, cwd: "D:\\it's" }, icon: 'D:\\x.ico' });
     expect(s).toContain(`"cwd":"D:\\\\it''s"`);
-    expect(s).toContain('$s.WindowStyle = 7');
+    expect(s).toContain('ShellLink.cs');
+    expect(s).toContain('[EmakiShellLink]::Save($path, $c.target, $c.args, $c.cwd, $c.icon, $c.description, 7)');
+    expect(s).not.toContain('WScript.Shell');
     expect(s).toContain('Remove-ItemProperty -LiteralPath $approved -Name $c.name');
     expect(shortcutScript({ action: 'status' })).toContain('"name":"Emaki.lnk","dir":null,"action":"status"');
+    expect(shortcutScript({ action: 'status' })).toContain('[EmakiShellLink]::Read($path)');
   });
 });
 
@@ -70,8 +73,9 @@ describe('开机启动：状态', () => {
 
 // 真的建一个快捷方式、读回来（换了文件夹和名字：碰不到真的「启动」文件夹和任务管理器里的记录）
 describe.runIf(process.platform === 'win32')('开机启动：Windows 上真的读写快捷方式', () => {
-  it('打开 → 指向这里、最小化；关掉 → 删掉；中文、空格、单引号的路径照样', async () => {
-    const dir = path.join(os.tmpdir(), `emaki 开机 it's ${process.pid}`);
+  it('打开 → 指向这里、最小化；关掉 → 删掉；系统代码页装不下的字、空格、单引号的路径照样', async () => {
+    // 한：中文系统的 ANSI 代码页（GBK）里没有；开机：英文系统的里没有（WScript.Shell 在这两种情况下都存不对）
+    const dir = path.join(os.tmpdir(), `emaki 开机 한 it's ${process.pid}`);
     mkdirSync(dir, { recursive: true });
     try {
       const o = { platform: 'win32' as const, demo: false, root: dir, launch: launch(), where: { dir, name: `EmakiTest-${process.pid}.lnk` } };
