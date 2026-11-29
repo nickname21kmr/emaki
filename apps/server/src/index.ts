@@ -8,6 +8,7 @@ import type { SqliteDataSource } from './datasource/sqlite/SqliteDataSource.ts';
 import { InternalPlugins } from './services/plugins/internal.ts';
 import { PluginRuntime } from './services/plugins/runtime/host.ts';
 import { KeepAwake } from './services/system/keepAwake.ts';
+import { onExitRequest } from './services/system/lifecycle.ts';
 import path from 'node:path';
 
 /** 演示模式也跑真实引擎（docs/core-architecture.md 第 8 节）：换成演示数据和假部件，数据库在 data/demo（每次启动重建） */
@@ -54,7 +55,8 @@ try {
   plugins.start();
   // 优雅退出：关掉 HTTP 再关数据库（WAL 落盘）
   let closing = false;
-  const shutdown = async (sig: string) => {
+  // code：设置里点「重启」时是 RESTART_CODE，start.mjs 看到它再拉起来（services/system/lifecycle.ts）
+  const shutdown = async (sig: string, code = 0) => {
     if (closing) return;
     closing = true;
     // 关黑色窗口时 Windows 发 SIGHUP，后端比 start.mjs 先收到，约 5 秒后就被强杀：先同步结束 agent 跑的脚本
@@ -65,7 +67,7 @@ try {
     await app.close();
     await plugins.close();
     await ds.close();
-    process.exit(0);
+    process.exit(code);
   };
   const signals: NodeJS.Signals[] = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGHUP'] : ['SIGINT', 'SIGTERM'];
   for (const sig of signals) process.once(sig, () => void shutdown(sig));
@@ -73,6 +75,8 @@ try {
   process.on('message', (m) => {
     if ((m as { type?: string } | null)?.type === 'emaki:shutdown') void shutdown('message');
   });
+  // 设置 →「开机启动」里的重启、退出
+  onExitRequest((code) => void shutdown('request', code));
 } catch (err) {
   app.log.error(err);
   process.exit(1);
