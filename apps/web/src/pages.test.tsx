@@ -180,13 +180,13 @@ function render(node: ReactNode, me: Me | undefined, path = '/') {
 }
 
 describe('设置的分区', () => {
-  it('每一节都声明了 need；手机访问要 devices、AI 助手要 assistant、后台任务要 jobs', () => {
+  it('每一节都声明了 need；手机访问要 devices、AI 助手要 assistant、后台任务要 jobs、开机启动要 desktop', () => {
     for (const s of SECTIONS) expect([s.id, 'need' in s, isNeed(s.need)]).toEqual([s.id, true, true]);
     const need = Object.fromEntries(SECTIONS.map((s) => [s.id, s.need]));
-    expect(need).toMatchObject({ phone: 'devices', assistant: 'assistant', jobs: 'jobs', appearance: null, about: null });
+    expect(need).toMatchObject({ phone: 'devices', assistant: 'assistant', jobs: 'jobs', startup: 'desktop', appearance: null, about: null });
   });
 
-  it('加了 settings 的手机：没有手机访问、AI 助手、后台任务；电脑上全有', () => {
+  it('加了 settings 的手机：没有手机访问、AI 助手、后台任务、开机启动；电脑上全有', () => {
     function Probe() {
       return <>{useSettingsSections().map((s) => s.id).join(',')}</>;
     }
@@ -250,7 +250,7 @@ describe('说明页', () => {
       description: '可以在电脑上 设置 → 手机访问 里给它加上；加上以后这一页会自己换过来，不用刷新。',
     });
     expect(noAccessText('settings').title).toBe('这台设备没有「图库设置、图库文件夹、识别方式」的权限');
-    expect(noAccessText('desktop').title).toBe('「在这台电脑的屏幕上弹东西」只能在电脑上用');
+    expect(noAccessText('desktop').title).toBe('「这台电脑上的操作」只能在电脑上用');
     expect(noAccessText('assistant').title).toBe('「AI 助手」只能在电脑上用');
   });
 

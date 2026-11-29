@@ -958,6 +958,46 @@ export interface PickFolderResponse {
   path: string | null;
 }
 
+/**
+ * 这次 Emaki 是怎么跑起来的：启动它的 scripts/start.mjs、apps/server/scripts/dev-watch.mjs（npm run dev）用环境变量告诉后端
+ * （services/system/lifecycle.ts）
+ */
+export interface LaunchInfo {
+  /** 在后台跑的（开机启动、start.mjs --background）：没有窗口，重启、退出要在设置 →「开机启动」里点 */
+  background: boolean;
+  /** npm run dev（开发模式） */
+  dev: boolean;
+  /** 能从设置里重启：start.mjs、npm run dev 启动的才行（它们等着把后端再拉起来）；直接跑后端的只能退出 */
+  canRestart: boolean;
+  /** 在后台跑时输出写在哪个文件 */
+  logFile: string | null;
+}
+
+/** GET /api/system/autostart —— 设置 →「开机启动」：登录 Windows 后在后台启动（services/system/autostart.ts） */
+export interface AutostartStatus {
+  /** 这台电脑上能不能设：目前只支持 Windows，演示数据不设；不能时 reason 说为什么 */
+  supported: boolean;
+  reason: string | null;
+  /** 登录后会在后台启动这一份 Emaki：「启动」文件夹里有快捷方式、指向这里、没在任务管理器里禁用 */
+  enabled: boolean;
+  /** 快捷方式指向这里，但在任务管理器的「启动应用」里被禁用了（在这里打开会一起解除） */
+  disabledInTaskManager: boolean;
+  /** 快捷方式指向的是别的位置、或者别的启动方式的 Emaki：它的命令行（在这里打开会换成这一份） */
+  other: string | null;
+  /** 开机时怎么启动，跟着这次的方式：start（和桌面图标一样，网页在 5174）、dev（npm run dev，网页在 5173） */
+  mode: 'start' | 'dev';
+  /** 快捷方式的位置（不支持时 null） */
+  shortcut: string | null;
+  launch: LaunchInfo;
+}
+
+/** PUT /api/system/autostart */
+export interface SetAutostartResponse {
+  ok: true;
+  message: string;
+  status: AutostartStatus;
+}
+
 /** POST /api/system/network-check —— 连不上 Danbooru 时排查用 */
 export interface NetworkCheckResponse {
   proxy: {

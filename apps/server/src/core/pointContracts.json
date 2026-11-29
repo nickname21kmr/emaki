@@ -364,6 +364,21 @@
     "undoable: false",
     "input: {\"type\":\"object\",\"properties\":{}}"
   ],
+  "command:system.quit": [
+    "scope: desktop",
+    "undoable: false",
+    "input: {\"type\":\"object\",\"properties\":{}}"
+  ],
+  "command:system.restart": [
+    "scope: desktop",
+    "undoable: false",
+    "input: {\"type\":\"object\",\"properties\":{}}"
+  ],
+  "command:system.setAutostart": [
+    "scope: desktop",
+    "undoable: false",
+    "input: {\"type\":\"object\",\"properties\":{\"enabled\":{\"type\":\"boolean\"}},\"required\":[\"enabled\"]}"
+  ],
   "command:unrecognized.retag": [
     "scope: rules",
     "undoable: false",
@@ -645,6 +660,10 @@
   ],
   "query:settings.taggerModels": [
     "scope: settings",
+    "input: {\"type\":\"object\",\"properties\":{}}"
+  ],
+  "query:system.autostart": [
+    "scope: desktop",
     "input: {\"type\":\"object\",\"properties\":{}}"
   ],
   "query:system.networkCheck": [
