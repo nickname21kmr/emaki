@@ -278,16 +278,19 @@ export async function activate(emaki) {
   // ---------------------------------------------------------------- 下载
 
   // ids：只给作品 id（插件自己去查每一页的原图）；works：Pixiv 页面上加的按钮（App 里的站内浏览）给的，
-  // 带标题和原图地址（页面用你在 App 里的登录查好的，R-18 也查得到），插件不用登录；动图给 ugoira（zip 的地址和每帧停多久）
+  // 带标题和原图地址（页面用你在 App 里的登录查好的，R-18 也查得到），插件不用登录；动图给 ugoira（zip 的地址和每帧停多久）。
+  // works[].pages：只下这几页（从 0 数，和原图名里的 _p 一样；urls 照样给全部页）；不给是全部
   emaki.commands.handle('download', async ({ ids = [], works = [] }) => {
     const list = [];
     for (const w of works) {
       const ugoira = w.ugoira ? ugoiraOf(w.ugoira) : null;
+      const pages = !ugoira && Array.isArray(w.pages) ? [...new Set(w.pages.map(Number).filter((n) => Number.isInteger(n) && n >= 0))].sort((a, b) => a - b) : [];
       list.push({
         id: String(w.id),
         ...(w.title && { title: String(w.title) }),
         ...(w.urls?.length && { urls: w.urls.filter(isOriginal) }),
         ...(ugoira && { ugoira }),
+        ...(pages.length && { pages }),
       });
     }
     for (const id of ids) if (!list.some((w) => w.id === String(id))) list.push({ id: String(id) });
@@ -295,7 +298,8 @@ export async function activate(emaki) {
     if (!unique.length) throw new Error('要给 ids 或 works');
     for (const w of unique) if (w.title) seen.set(w.id, { ...seen.get(w.id), id: w.id, title: w.title });
     const first = seen.get(unique[0].id);
-    const title = unique.length === 1 && first ? `下载「${first.title}」` : `下载 ${unique.length} 个 Pixiv 作品`;
+    const some = unique.length === 1 && unique[0].pages ? `的 ${unique[0].pages.length} 张` : '';
+    const title = unique.length === 1 && first ? `下载「${first.title}」${some}` : `下载 ${unique.length} 个 Pixiv 作品`;
     const job = await emaki.jobs.start('download', { works: unique }, { title });
     return { jobId: job.id, message: `已开始${title}，进度在任务列表里` };
   });
@@ -390,9 +394,12 @@ export async function activate(emaki) {
           continue;
         }
         const saved = ugoira ? [await saveUgoira(id, meta?.title ?? work.title ?? id, ugoira, (m) => job.setMessage(`下载 ${works + 1}/${ids.length}：${label}（${m}）`))] : [];
-        for (let i = 0; i < pages.length; i++) {
+        // 只下其中几页（页码从 0 数）：文件名照样按它在作品里的页码，「一共几页」照样记全部
+        const want = work.pages?.length ? pages.map((_, i) => i).filter((i) => work.pages.includes(i)) : pages.map((_, i) => i);
+        if (!ugoira && !want.length) throw new Error(`作品只有 ${pages.length} 张，没有选的那几张`);
+        for (const [k, i] of want.entries()) {
           if (job.signal.aborted) throw new Error('取消了');
-          const where = `下载 ${works + 1}/${ids.length}：${label}${pages.length > 1 ? `（第 ${i + 1}/${pages.length} 张）` : ''}`;
+          const where = `下载 ${works + 1}/${ids.length}：${label}${want.length > 1 ? `（第 ${k + 1}/${want.length} 张）` : ''}`;
           job.setMessage(where);
           const url = pages[i].urls?.original;
           if (!url) continue;

@@ -1,6 +1,6 @@
 import { pluginLabel, type PluginView } from '@emaki/shared';
-import { ExternalLink, Puzzle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Puzzle } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import { PageBody, PageHeader } from '@/components/layout/PageHeader';
 import { Button, EmptyState, Spinner } from '@/components/ui';
@@ -33,11 +33,17 @@ export function PluginViewPage() {
   const siteId = info?.contributes['page@1']?.find((p) => p.id === page)?.site;
   const bridge = appBridge();
   const site = enabled && siteId && bridge?.openSite ? info?.contributes['site@1']?.find((x) => x.id === siteId) : undefined;
-  const [showView, setShowView] = useState(false);
-  const openSite = () => site && bridge?.openSite?.(info!.id, site.id);
-  // 进这一页就打开一次（从网站返回时不再自动打开）
+  // 打开网站本身（站内浏览），这一页自己退回进来之前的那一页：从网站回到 Emaki 还在原来的地方，
+  // 不停在一页「在 App 里打开了」上（2026-12-03）
+  // 开发时 StrictMode 会把 effect 跑两遍：只开一次、只退一步
+  const left = useRef(false);
   useEffect(() => {
-    if (site) bridge?.openSite?.(plugin, site.id);
+    if (!site || left.current) return;
+    left.current = true;
+    bridge?.openSite?.(plugin, site.id);
+    const to = leaveTo(window.history.state);
+    if (to === -1) void navigate(-1);
+    else void navigate(to, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plugin, site?.id]);
 
@@ -84,30 +90,8 @@ export function PluginViewPage() {
         </PageBody>
       </>
     );
-  // 这一页对应插件的一个外部网站，又在 App 里（能直接打开网站、加上插件的按钮）：打开网站本身
-  if (site && !showView)
-    return (
-      <>
-        <PageHeader title={view.data?.title ?? name} />
-        <PageBody>
-          <EmptyState
-            glyph="站"
-            title={`${site.title} 在 App 里打开了`}
-            description={`在 ${site.title} 的页面上选作品，点底部的「下载到 Emaki」；按返回键回到这里。`}
-            action={
-              <div className="flex flex-wrap justify-center gap-2">
-                <Button variant="secondary" size="sm" icon={<ExternalLink />} onClick={openSite}>
-                  再打开 {site.title}
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => setShowView(true)}>
-                  用 Emaki 里的浏览页
-                </Button>
-              </div>
-            }
-          />
-        </PageBody>
-      </>
-    );
+  // 这一页对应插件的一个外部网站，又在 App 里：打开了网站，马上退回去，这里什么都不画
+  if (site) return null;
   return (
     <div className="flex h-full flex-col">
       <PageHeader title={view.data?.title ?? name} />
@@ -122,6 +106,15 @@ export function PluginViewPage() {
       </div>
     </div>
   );
+}
+
+/**
+ * App 里打开了网站以后这一页退到哪：有上一页（在 Emaki 里点进来的）就退一步；直接打开的这个地址（没有上一页）去首页。
+ * state 是 window.history.state（react-router 在里面记着这是第几页，idx 从 0 数）
+ */
+export function leaveTo(state: unknown): -1 | '/' {
+  const idx = (state as { idx?: unknown } | null)?.idx;
+  return typeof idx === 'number' && idx > 0 ? -1 : '/';
 }
 
 /**

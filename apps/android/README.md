@@ -32,6 +32,7 @@
 App 打开 `SiteActivity`（站内浏览：网站本身加上插件的脚本，`core/SiteBridge.kt` 是和安卓无关的部分，有单元测试）。
 插件接管的链接（docs/plugins.md 12.7，0.6.0 起）：图片来源这类链接由插件打开时调 `EmakiApp.openSiteUrl(插件, 网站, 地址)`，站内浏览直接打开到那个地址
 （不是这个网站的 https 地址就去起始页，`Site.startUrl`）。
+站内浏览的网页留着（0.7.0 起，`SiteSession.kt`）：关掉回到 Emaki 时不扔，下次打开接着看（同一页、前进后退、选了的作品），App 退出才扔；顶栏有后退、前进。
 
 ## 构建
 

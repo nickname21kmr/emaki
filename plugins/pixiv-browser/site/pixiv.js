@@ -1,5 +1,6 @@
 // Pixiv 浏览给 pixiv.net 加的按钮（site@1，docs/plugins.md 第 6 节）：安卓 App 里打开 Pixiv 网站本身时加载，网站原来的样子、功能都不动，只加：
-// - 每个作品缩略图左上角一个选择圈，底部一条「已选 N 个 · 下载到 Emaki」；作品页上没选的时候是「下载这个作品」；
+// - 每个作品缩略图左上角一个选择圈，底部一条「已选 N 个 · 下载到 Emaki」；作品页上没选的时候是「下载这个作品」，
+//   多张的作品还有「选几张」：列出每一张的缩略图，勾上的才下（0.7.0）；选了的记在这次浏览里，换页、前进后退不丢（0.7.0）；
 // - 图库里有的作品标「已下载」，只下了一部分的标「已下载 2/5」（不管是这个插件下的还是别的工具下的：电脑按图片的来源认作品号）；
 //   作品页上是「补齐剩下的 3 张」。一共几页电脑不知道的，在这里查一次（只查图库里有的），记在这台设备上。
 // 原图地址在这里查（用你在 App 里的 Pixiv 登录，R-18 也查得到），连同标题交给插件的 download 命令：后台下载、去重、放进授权的文件夹都在电脑上做。
@@ -11,7 +12,17 @@
   const site = window.__emakiSite;
   const ARTWORK = /\/artworks\/(\d+)/;
 
-  const selected = new Map(); // id → 标题
+  // 选了的作品（id → 标题）：记在这次浏览里（sessionStorage），换页、前进后退（Pixiv 有的页面是整页加载）都不丢，下载了或者清除才清掉
+  const SELECTED_KEY = 'emaki-pixiv-selected';
+  const selected = new Map();
+  try {
+    for (const [id, title] of JSON.parse(sessionStorage.getItem(SELECTED_KEY) || '[]')) if (/^\d+$/.test(id)) selected.set(id, String(title ?? ''));
+  } catch {}
+  const saveSelected = () => {
+    try {
+      sessionStorage.setItem(SELECTED_KEY, JSON.stringify([...selected]));
+    } catch {}
+  };
   const library = new Map(); // id → { have, pages }：图库里有几张、一共几页（不知道是 null）
   const asked = new Set();
   let toStatus = new Set();
@@ -62,12 +73,36 @@
       font: 13px/1.5 system-ui, sans-serif; pointer-events: none; opacity: 0; transition: opacity .2s; }
     .emk-toast.on { opacity: 1; }
     .emk-toast.err { background: #b3261e; }
+    .emk-pick { position: fixed; inset: 0; z-index: 2147483001; display: flex; align-items: stretch; justify-content: center;
+      padding: calc(10px + env(safe-area-inset-top)) 10px calc(10px + env(safe-area-inset-bottom)); background: rgba(0,0,0,.55);
+      font: 14px/1.4 system-ui, sans-serif; color: #f4f1ea; }
+    .emk-pick-panel { display: flex; flex-direction: column; width: 100%; max-width: 960px; border-radius: 16px; background: #1f1d1a;
+      box-shadow: 0 10px 40px rgba(0,0,0,.4); overflow: hidden; }
+    .emk-pick-head, .emk-pick-foot { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; }
+    .emk-pick-head { border-bottom: 1px solid rgba(255,255,255,.1); }
+    .emk-pick-foot { border-top: 1px solid rgba(255,255,255,.1); }
+    .emk-pick-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .emk-pick button.emk-btn { font: inherit; font-size: 13px; padding: 6px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.25);
+      background: transparent; color: inherit; cursor: pointer; white-space: nowrap; }
+    .emk-pick button.emk-primary { background: #c8402e; border-color: #c8402e; color: #fff; }
+    .emk-pick button:disabled { opacity: .5; }
+    .emk-pick-grid { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 8px; padding: 12px;
+      grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); align-content: start; }
+    .emk-pick-msg { grid-column: 1 / -1; padding: 24px 4px; color: rgba(244,241,234,.7); text-align: center; }
+    .emk-page { position: relative; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: #2b2925; cursor: pointer;
+      aspect-ratio: 1; -webkit-tap-highlight-color: transparent; color: inherit; }
+    .emk-page img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .emk-page span { position: absolute; left: 6px; bottom: 6px; padding: 0 6px; border-radius: 6px; background: rgba(0,0,0,.55); font: 600 11px/19px system-ui, sans-serif; }
+    .emk-page::after { content: ''; position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; border-radius: 999px; box-sizing: border-box;
+      border: 2px solid #fff; background: rgba(0,0,0,.28); box-shadow: 0 1px 4px rgba(0,0,0,.35); font: 700 14px/20px system-ui, sans-serif; text-align: center; }
+    .emk-page[aria-pressed="true"] { box-shadow: inset 0 0 0 3px #c8402e; }
+    .emk-page[aria-pressed="true"]::after { content: '✓'; background: #c8402e; border-color: #c8402e; }
   `;
   document.head.append(style);
 
   const bar = document.createElement('div');
   bar.className = 'emk-bar';
-  bar.innerHTML = `<span class="emk-count"></span><button type="button" data-act="clear">清除</button><button type="button" class="emk-primary" data-act="dl">下载到 Emaki</button>`;
+  bar.innerHTML = `<span class="emk-count"></span><button type="button" data-act="clear">清除</button><button type="button" data-act="pick">选几张</button><button type="button" class="emk-primary" data-act="dl">下载到 Emaki</button>`;
   document.body.append(bar);
   const toast = document.createElement('div');
   toast.className = 'emk-toast';
@@ -96,6 +131,8 @@
           ? '这个作品已经下载过'
           : `已下载 ${w.have}/${w.pages} 张`;
     bar.querySelector('[data-act="clear"]').hidden = n === 0;
+    // 多张的作品（一共几页知道了才出）：只下其中几张
+    bar.querySelector('[data-act="pick"]').hidden = n > 0 || !work || !((w?.pages ?? pageCache[work] ?? 0) > 1);
     bar.querySelector('[data-act="dl"]').textContent = n ? '下载到 Emaki' : w && !w.full ? `补齐剩下的 ${w.pages - w.have} 张` : '下载这个作品';
     for (const b of document.querySelectorAll('.emk-check')) b.setAttribute('aria-pressed', String(selected.has(b.dataset.emkId)));
     for (const a of document.querySelectorAll('a[data-emk]')) {
@@ -230,6 +267,7 @@
       if (!id) return;
       if (selected.has(id)) selected.delete(id);
       else selected.set(id, a ? titleOf(a) : '');
+      saveSelected();
       if (a) decorate();
       else render();
     },
@@ -240,12 +278,96 @@
     const act = e.target instanceof Element ? e.target.closest('[data-act]')?.dataset.act : null;
     if (act === 'clear') {
       selected.clear();
+      saveSelected();
       render();
     } else if (act === 'dl') {
-      const list = selected.size ? [...selected] : currentWork() ? [[currentWork(), document.title.replace(/ - pixiv$/, '')]] : [];
+      const list = selected.size ? [...selected] : currentWork() ? [[currentWork(), workTitle()]] : [];
       if (list.length) await download(list);
+    } else if (act === 'pick') {
+      const id = currentWork();
+      if (id) openPicker(id);
     }
   });
+
+  const workTitle = () => document.title.replace(/ - pixiv$/, '');
+
+  // ---------------------------------------------------------------- 选几张（多张的作品只下其中几张）
+
+  let picker = null;
+  /** 列出这个作品每一张的缩略图（用这里的登录查），勾上的才下 */
+  async function openPicker(id) {
+    closePicker();
+    const chosen = new Set();
+    const el = document.createElement('div');
+    el.className = 'emk-pick';
+    el.setAttribute('role', 'dialog');
+    el.innerHTML = `<div class="emk-pick-panel">
+      <div class="emk-pick-head"><span class="emk-pick-title">选要下载的几张</span>
+        <button type="button" class="emk-btn" data-pick="all">全选</button><button type="button" class="emk-btn" data-pick="close">关闭</button></div>
+      <div class="emk-pick-grid"><div class="emk-pick-msg">正在取每一张…</div></div>
+      <div class="emk-pick-foot"><span class="emk-pick-title emk-pick-count"></span>
+        <button type="button" class="emk-btn emk-primary" data-pick="dl">下载</button></div></div>`;
+    document.body.append(el);
+    const scroll = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    picker = { id, el, close: () => (document.documentElement.style.overflow = scroll) };
+    const grid = el.querySelector('.emk-pick-grid');
+    let total = 0;
+    const update = () => {
+      for (const b of grid.querySelectorAll('.emk-page')) b.setAttribute('aria-pressed', String(chosen.has(Number(b.dataset.page))));
+      el.querySelector('.emk-pick-count').textContent = total ? `已选 ${chosen.size}/${total} 张` : '';
+      const dl = el.querySelector('[data-pick="dl"]');
+      dl.disabled = chosen.size === 0;
+      dl.textContent = chosen.size ? `下载 ${chosen.size} 张` : '下载';
+      el.querySelector('[data-pick="all"]').textContent = total && chosen.size === total ? '全不选' : '全选';
+    };
+    update();
+    el.addEventListener('click', async (e) => {
+      const t = e.target instanceof Element ? e.target : null;
+      if (t === el) return closePicker();
+      const page = t?.closest('.emk-page');
+      if (page) {
+        const i = Number(page.dataset.page);
+        if (chosen.has(i)) chosen.delete(i);
+        else chosen.add(i);
+        return update();
+      }
+      const act = t?.closest('[data-pick]')?.dataset.pick;
+      if (act === 'close') closePicker();
+      else if (act === 'all') {
+        if (chosen.size === total) chosen.clear();
+        else for (let i = 0; i < total; i++) chosen.add(i);
+        update();
+      } else if (act === 'dl' && chosen.size) {
+        const pages = [...chosen].sort((a, b) => a - b);
+        closePicker();
+        await download([[id, workTitle()]], pages);
+      }
+    });
+    try {
+      const r = await fetch(`/ajax/illust/${id}/pages?lang=zh`, { credentials: 'include', headers: { accept: 'application/json' } });
+      const j = await r.json().catch(() => null);
+      if (!r.ok || !j || j.error || !Array.isArray(j.body)) throw new Error(j?.message || `HTTP ${r.status}`);
+      if (picker?.el !== el) return;
+      total = j.body.length;
+      grid.innerHTML = j.body
+        .map((p, i) => {
+          const src = p.urls?.small || p.urls?.thumb_mini || '';
+          return `<button type="button" class="emk-page" data-page="${i}" aria-pressed="false"><img loading="lazy" alt="" src="${src.replace(/"/g, '&quot;')}"><span>${i + 1}</span></button>`;
+        })
+        .join('');
+      update();
+    } catch (err) {
+      if (picker?.el === el) grid.innerHTML = `<div class="emk-pick-msg"></div>`;
+      grid.querySelector('.emk-pick-msg').textContent = `取不到每一张：${err.message}`;
+    }
+  }
+  function closePicker() {
+    if (!picker) return;
+    picker.el.remove();
+    picker.close();
+    picker = null;
+  }
 
   /** 一个作品：标题、每一页的原图地址；动图是帧的 zip 地址和每帧停多久（用这里的登录查） */
   async function lookup(id, title) {
@@ -272,7 +394,8 @@
     return { id, title: name, urls: pages.map((p) => p.urls?.original).filter(Boolean) };
   }
 
-  async function download(list) {
+  /** pages：只下这一个作品的这几张（页码从 0 数）；不给是全部 */
+  async function download(list, pages) {
     const btn = bar.querySelector('[data-act="dl"]');
     btn.disabled = true;
     try {
@@ -282,7 +405,8 @@
         const [id, title] = list[i];
         say(`查原图地址 ${i + 1}/${list.length}…`);
         try {
-          works.push(await lookup(id, title));
+          const w = await lookup(id, title);
+          works.push(pages?.length && w.urls ? { ...w, pages } : w);
         } catch (err) {
           skipped.push(`${title || id}：${err.message}`);
         }
@@ -294,6 +418,7 @@
         message = (await site.call('pixiv-browser.download', { works: works.slice(i, i + 200) })).message;
       say(skipped.length ? `${message}；${skipped.length} 个跳过（${skipped[0]}）` : message);
       selected.clear();
+      saveSelected();
       render();
       const ids = works.map((w) => w.id);
       for (const t of [8000, 20000, 45000, 90000]) setTimeout(() => recheck(ids), t);
@@ -314,8 +439,10 @@
       pending = false;
       if (location.pathname !== path) {
         path = location.pathname;
+        closePicker();
         const w = currentWork();
         if (w && !asked.has(w)) recheck([w]);
+        if (w && !(w in pageCache)) askPages(w);
       }
       decorate();
     });
@@ -323,4 +450,6 @@
   decorate();
   const w = currentWork();
   if (w) recheck([w]);
+  // 作品页：一共几张（多张的才有「选几张」）
+  if (w && !(w in pageCache)) askPages(w);
 })();

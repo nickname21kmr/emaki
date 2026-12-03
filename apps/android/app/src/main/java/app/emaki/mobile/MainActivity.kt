@@ -221,6 +221,12 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        // 退出 App：站内浏览留着的网页（SiteSession）也扔掉，下次从起始页开始
+        if (isFinishing) SiteSession.close()
+        super.onDestroy()
+    }
+
     /**
      * App 开着时相册有新图（分屏下载、截图、别的 App 存的）：10 秒内没有新变化就同步一次（docs/mobile.md 5.5）。
      * 到后台就不听了：App 关着不同步
