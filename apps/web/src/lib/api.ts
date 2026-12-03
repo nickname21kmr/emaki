@@ -403,9 +403,10 @@ export const api = {
     patch<{ ok: true; message: string; info: AlbumSyncInfo }>('/uploads/albums', body),
 };
 
-/** 改同步相册：哪些相册同步、新图放到哪（dir 为 null 恢复自动）；只在 Wi-Fi、充电时 */
+/** 改同步相册：哪些相册同步、新图放到哪（dir 为 null 恢复自动）；只在 Wi-Fi、充电时；电脑上让手机盘点 */
 export interface AlbumSyncChanges {
   albums?: { path: string; sync?: boolean; dir?: string | null }[];
   wifiOnly?: boolean;
   chargingOnly?: boolean;
+  requestInventory?: boolean;
 }

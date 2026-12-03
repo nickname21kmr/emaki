@@ -12,7 +12,10 @@ import kotlin.coroutines.coroutineContext
  *
  * - 一个相册 = 手机上的一个文件夹（MediaStore 的 RELATIVE_PATH，去掉两头的斜杠），不含子文件夹；
  * - 盘点（inventory）：读所有相册里的每张图算 sha256（算过的、大小和修改时间没变的不重算），问电脑有没有，按相册数出
- *   有 / 在「上传到」里 / 删过 / 没有，和老图最集中的文件夹，报给电脑；电脑据此建议同步哪些相册、新图放到哪；
+ *   有 / 在「上传到」里 / 删过 / 没有，和老图最集中的文件夹，报给电脑；电脑据此定新图放到哪（跟着老图走）。
+ *   0.8.0 起老图最集中的文件夹看整个图库（电脑回答的 place：哪个图库文件夹里的哪个文件夹），报 folderRoot；
+ *   电脑没回答 place（旧的电脑、设备没有「看图库」权限）照旧只数「上传到」里的；
+ * - 电脑上点了「让手机盘点」：报相册时电脑回答 inventory，同步完接着盘点（AlbumSyncWork）；
  * - 同步（sync）：报相册清单、拿回要同步的相册 → 只看这些相册里没处理过的图（处理过 = 电脑上有了、删过的、传过的，
  *   记下当时的 sha256，内容变了就不算）→ 问电脑 → 有的、删过的记下不传，其余的按相册传（Uploader，clientKey = MediaStore 的 id）
  *   → 报结果（每个相册还有几张没传上来）。
@@ -64,8 +67,10 @@ data class AlbumInventory(
     val deleted: Int,
     val new: Int,
     val newBytes: Long,
+    /** 老图最集中的文件夹：folderRoot 为 null 时相对「上传到」，否则相对那个图库文件夹 */
     val folder: String?,
     val folderCount: Int,
+    val folderRoot: String? = null,
 )
 
 data class ReportedAlbum(
@@ -93,8 +98,8 @@ data class AlbumSyncState(
 /** POST /api/uploads/albums 的请求体：full = 这是手机上全部的相册 */
 data class AlbumReport(val albums: List<ReportedAlbum>, val full: Boolean, val state: AlbumSyncState? = null)
 
-/** 电脑回答的同步设置：同步哪些相册、只在 Wi-Fi / 充电时 */
-data class AlbumConfig(val wifiOnly: Boolean, val chargingOnly: Boolean, val syncing: Set<String>)
+/** 电脑回答的同步设置：同步哪些相册、只在 Wi-Fi / 充电时；inventory：电脑上点了「让手机盘点」、还没盘点 */
+data class AlbumConfig(val wifiOnly: Boolean, val chargingOnly: Boolean, val syncing: Set<String>, val inventory: Boolean = false)
 
 interface AlbumApi {
     suspend fun report(report: AlbumReport): AlbumConfig
@@ -189,17 +194,17 @@ class AlbumSyncer(
             var deleted = 0
             var new = 0
             var newBytes = 0L
-            val folders = HashMap<String, Int>()
+            // (图库文件夹 id 或 null, 文件夹) → 张数：电脑回答了 place 的按图库里的位置数，没回答的按「上传到」里的
+            val folders = HashMap<Pair<String?, String>, Int>()
             for (item in list) {
                 val sha = shas[item.id] ?: continue
                 val hit = hits[sha] ?: continue
                 when {
                     hit.imageId != null -> {
                         have++
-                        if (hit.dir != null) {
-                            inTarget++
-                            folders[hit.dir] = (folders[hit.dir] ?: 0) + 1
-                        }
+                        if (hit.dir != null) inTarget++
+                        val key = hit.place?.let { it.rootId to it.folder } ?: hit.dir?.let { null to it }
+                        if (key != null) folders[key] = (folders[key] ?: 0) + 1
                     }
                     hit.deleted -> deleted++
                     else -> {
@@ -211,8 +216,12 @@ class AlbumSyncer(
                 if (hit.imageId != null || hit.deleted) store.markHandled(item.id, sha)
                 else if (store.handled(item.id)?.startsWith("rejected") == true) store.clearHandled(item.id)
             }
-            val top = folders.entries.sortedWith(compareBy<Map.Entry<String, Int>>({ -it.value }, { it.key })).firstOrNull()
-            albumOf(path, list).copy(inventory = AlbumInventory(list.size, have, inTarget, deleted, new, newBytes, top?.key, top?.value ?: 0))
+            val top = folders.entries
+                .sortedWith(compareBy<Map.Entry<Pair<String?, String>, Int>>({ -it.value }, { it.key.first ?: "" }, { it.key.second }))
+                .firstOrNull()
+            albumOf(path, list).copy(
+                inventory = AlbumInventory(list.size, have, inTarget, deleted, new, newBytes, top?.key?.second, top?.value ?: 0, top?.key?.first),
+            )
         }
         store.retain(items.map { it.id }.toSet())
         return albums.report(

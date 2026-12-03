@@ -10,7 +10,8 @@
  *   电脑上删掉的图因此不会被同步回来（同步相册在问的时候还会跳过回收站里有的，见 checkUploads 的 deleted）。
  *
  * 放到哪：设备的「上传到」（devices.upload_root_id / upload_dir，access/ 写），没设过是第一个自动识别的图库文件夹下的
- * 收件箱/手机/<设备名>；手动上传再进「手动上传」，同步的相册进为它定下来的文件夹（albums.ts）。
+ * 收件箱/手机/<设备名>；手动上传再进「手动上传」，同步的相册进为它定下来的文件夹（albums.ts：「上传到」下按名字取的，
+ * 或者跟着老图，可以在「上传到」外面）。
  * 按漫画导入的图库文件夹、漫画子文件夹不能当落点。
  */
 import type { ID, UploadBatch, UploadBeginResult, UploadCheckResult, UploadTarget } from '@emaki/shared';
@@ -25,7 +26,7 @@ import { BadRequestError, ConflictError, NotFoundError, UnsupportedContentError 
 import { ComicAreas } from '../../services/classify/comicAreas.ts';
 import { FILE_LIVE, ROOT_ACTIVE, VISIBLE } from '../../readmodel/terms.ts';
 import { importImages } from '../library/import.ts';
-import { albumDir, normalizeAlbumPath } from './albums.ts';
+import { albumPlace, normalizeAlbumPath } from './albums.ts';
 import { normalizeSubdir } from '../library/move.ts';
 import type { TrashImpl } from '../../services/trash/recycleBin.ts';
 
@@ -111,7 +112,8 @@ export function checkUploadTarget(ctx: SqliteContext, rootId: ID, dir: string): 
 
 /**
  * 这些图电脑上有没有：按 sha256 找图库里的图（排除了的也算有，回收站里的不算，但记下「删过」）。
- * 设备问的（device）另外回答那张图在不在它的「上传到」里、在哪个文件夹：同步相册的盘点据此跟着老图走（albums.ts）
+ * 设备问的（device）另外回答那张图在不在它的「上传到」里、在哪个文件夹（dir）；有「看图库」权限的设备还回答它在图库里的位置
+ * （place：图库文件夹和相对它的文件夹，先给「上传到」里的那份）。同步相册的盘点据此跟着老图走（albums.ts）
  */
 export function checkUploads(ctx: SqliteContext, files: { sha256: string }[], device?: Device): UploadCheckResult {
   const live = ctx.db.prepare(
@@ -119,18 +121,24 @@ export function checkUploads(ctx: SqliteContext, files: { sha256: string }[], de
   );
   const gone = ctx.db.prepare('SELECT 1 FROM images i WHERE i.sha256 = ? AND (i.trashed_at IS NOT NULL OR i.missing = 1) LIMIT 1').pluck();
   const target = device ? uploadTarget(ctx, device) : null;
+  // 图在图库里的哪个文件夹：只告诉看得到图库的设备（只能上传的设备不该知道电脑上的文件夹）
+  const canSee = !!device && device.scopes.includes('read');
   // 「上传到」的前缀（不分大小写：Windows 上路径不分大小写，手填的落点和磁盘上的写法可能不一样）
   const prefix = target?.rootId != null ? (target.dir ? `${target.dir.toLowerCase()}/` : '') : null;
   return {
     results: files.map((f) => {
       const hits = live.all(f.sha256) as { id: number; root_id: number; rel_path: string }[];
       const first = hits[0];
-      if (!first) return { sha256: f.sha256, imageId: null, deleted: !!gone.get(f.sha256), dir: null };
+      if (!first) return { sha256: f.sha256, imageId: null, deleted: !!gone.get(f.sha256), dir: null, place: null };
       const inTarget =
         prefix === null ? undefined : hits.find((h) => String(h.root_id) === target?.rootId && h.rel_path.toLowerCase().startsWith(prefix));
       const rest = inTarget?.rel_path.slice(prefix?.length ?? 0);
       const dir = rest === undefined ? null : rest.includes('/') ? rest.slice(0, rest.lastIndexOf('/')) : '';
-      return { sha256: f.sha256, imageId: String((inTarget ?? first).id), deleted: false, dir };
+      const at = inTarget ?? first;
+      const place = canSee
+        ? { rootId: String(at.root_id), folder: at.rel_path.includes('/') ? at.rel_path.slice(0, at.rel_path.lastIndexOf('/')) : '' }
+        : null;
+      return { sha256: f.sha256, imageId: String(at.id), deleted: false, dir, place };
     }),
   };
 }
@@ -306,14 +314,19 @@ export async function completeUpload(
   const device = devices.get(deviceId);
   if (!device) throw new NotFoundError('设备');
   const target = uploadTarget(ctx, device);
-  if (target.rootId === null) throw new ConflictError('电脑上还没有可以放图的图库文件夹（自动识别的），请先在设置里添加');
-  // 手动上传进「手动上传」；同步的相册进为它定下来的文件夹（albums.ts：跟着老图走，或者按相册路径取名）
-  const dir = [target.dir, row.album === null ? MANUAL_DIR : albumDir(ctx, deviceId, row.album)].filter(Boolean).join('/');
+  // 手动上传进「上传到」下的「手动上传」；同步的相册进为它定下来的文件夹（albums.ts：跟着老图走，或者按相册路径取名）
+  const place =
+    row.album === null
+      ? target.rootId === null
+        ? null
+        : { rootId: Number(target.rootId), dir: [target.dir, MANUAL_DIR].filter(Boolean).join('/') }
+      : albumPlace(ctx, device, row.album);
+  if (place === null) throw new ConflictError('电脑上还没有可以放图的图库文件夹（自动识别的），请先在设置里添加');
   const result = await importImages(
     ctx,
     {
-      rootId: target.rootId,
-      dir,
+      rootId: String(place.rootId),
+      dir: place.dir,
       files: [{ path: file, fileName: row.file_name, modifiedAt: row.modified_at ?? undefined }],
       keepBoth: true,
     },

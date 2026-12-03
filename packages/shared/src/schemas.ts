@@ -478,6 +478,8 @@ export const AlbumReportInput = z.object({
             new: Count,
             newBytes: Bytes,
             folder: z.string().max(400).nullable(),
+            /** folder 在哪个图库文件夹里（App 0.8.0 起）；不给是相对「上传到」（旧的 App） */
+            folderRoot: Id.nullable().optional(),
             folderCount: Count,
           })
           .optional(),
@@ -509,6 +511,8 @@ export const AlbumSetInput = z.object({
     .default([]),
   wifiOnly: z.boolean().optional(),
   chargingOnly: z.boolean().optional(),
+  /** 电脑上「让手机盘点」：App 下次和电脑说话时盘点 */
+  requestInventory: z.boolean().optional(),
 });
 
 // ------------------------------------------------------------------ 查询

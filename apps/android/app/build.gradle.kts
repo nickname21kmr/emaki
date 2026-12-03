@@ -27,8 +27,8 @@ android {
         // 取 TLS 证书（SslError.certificate.x509Certificate）要 Android 10
         minSdk = 29
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.7.0"
+        versionCode = 11
+        versionName = "0.8.0"
     }
 
     signingConfigs {
