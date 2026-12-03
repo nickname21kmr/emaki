@@ -492,6 +492,30 @@ describe('附带的 Pixiv 浏览', () => {
     expect(await ds.registry.query('plugins.sites', {})).toEqual([]);
   });
 
+  it('按给的顺序一个一个下、一个一个入库（页面上选的先后），不是一起扔进去随便下', async () => {
+    await enable();
+    await call('pixiv-browser.ranking', { mode: 'daily' });
+    const r = await call<{ jobId: string }>('pixiv-browser.download', {
+      works: [
+        { id: '55500005', title: '第一个点的', urls: ['https://i.pximg.net/img-original/img/55500005_p0.png', 'https://i.pximg.net/img-original/img/55500005_p1.png'] },
+        { id: '22200002' },
+        { id: '11100001' },
+      ],
+    });
+    const job = await until(() => ['done', 'failed'].includes(ds.ctx.jobs.get(r.jobId)!.status) && ds.ctx.jobs.get(r.jobId)!, '下载完');
+    expect(job).toMatchObject({ status: 'done', message: '下载完了 3 个作品，新加 5 张' });
+    // 原图按这个顺序去取，图库里按这个顺序入库（images 的 id 越大越晚）
+    const fetched = requests.map((x) => /img-original\/img\/(\d+_p\d+)/.exec(x.url)?.[1]).filter(Boolean);
+    expect(fetched).toEqual(['55500005_p0', '55500005_p1', '22200002_p0', '11100001_p0', '11100001_p1']);
+    expect(ds.ctx.db.prepare('SELECT file_name FROM images ORDER BY id').pluck().all()).toEqual([
+      '55500005_p0.png',
+      '55500005_p1.png',
+      '22200002_p0.png',
+      '11100001_p0.png',
+      '11100001_p1.png',
+    ]);
+  });
+
   it('多张的作品只下其中几张（pages，从 0 数）：文件名按它在作品里的页码，一共几页照样记全部，「已下载」是 1/2；页码不在作品里的算失败', async () => {
     await enable();
     await call('pixiv-browser.ranking', { mode: 'daily' });

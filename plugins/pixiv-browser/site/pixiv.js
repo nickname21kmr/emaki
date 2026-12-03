@@ -1,5 +1,5 @@
 // Pixiv 浏览给 pixiv.net 加的按钮（site@1，docs/plugins.md 第 6 节）：安卓 App 里打开 Pixiv 网站本身时加载，网站原来的样子、功能都不动，只加：
-// - 每个作品缩略图左上角一个选择圈，底部一条「已选 N 个 · 下载到 Emaki」；作品页上没选的时候是「下载这个作品」，
+// - 每个作品缩略图左上角一个选择圈（选中的标第几个：按点的先后下载、入库，0.7.1），底部一条「已选 N 个 · 下载到 Emaki」；作品页上没选的时候是「下载这个作品」，
 //   多张的作品还有「选几张」：列出每一张的缩略图，勾上的才下（0.7.0）；选了的记在这次浏览里，换页、前进后退不丢（0.7.0）；
 // - 图库里有的作品标「已下载」，只下了一部分的标「已下载 2/5」（不管是这个插件下的还是别的工具下的：电脑按图片的来源认作品号）；
 //   作品页上是「补齐剩下的 3 张」。一共几页电脑不知道的，在这里查一次（只查图库里有的），记在这台设备上。
@@ -55,7 +55,8 @@
       cursor: pointer; -webkit-tap-highlight-color: transparent; }
     .emk-check::after { content: ''; }
     .emk-check[aria-pressed="true"] { background: #c8402e; border-color: #c8402e; }
-    .emk-check[aria-pressed="true"]::after { content: '✓'; }
+    .emk-check[aria-pressed="true"]::after { content: attr(data-emk-n); }
+    .emk-check.emk-wide { font-size: 11px; }
     .emk-done { position: absolute; left: 6px; bottom: 6px; z-index: 5; padding: 0 7px; border-radius: 6px; background: rgba(20,120,60,.88);
       color: #fff; font: 600 11px/19px system-ui, sans-serif; pointer-events: none; }
     .emk-done.emk-part { background: rgba(176,110,0,.92); }
@@ -134,7 +135,14 @@
     // 多张的作品（一共几页知道了才出）：只下其中几张
     bar.querySelector('[data-act="pick"]').hidden = n > 0 || !work || !((w?.pages ?? pageCache[work] ?? 0) > 1);
     bar.querySelector('[data-act="dl"]').textContent = n ? '下载到 Emaki' : w && !w.full ? `补齐剩下的 ${w.pages - w.have} 张` : '下载这个作品';
-    for (const b of document.querySelectorAll('.emk-check')) b.setAttribute('aria-pressed', String(selected.has(b.dataset.emkId)));
+    // 选中的圈上是第几个：下载、入库就按这个顺序（点的先后；取消再选排到最后）
+    const order = new Map([...selected.keys()].map((id, i) => [id, i + 1]));
+    for (const b of document.querySelectorAll('.emk-check')) {
+      const k = order.get(b.dataset.emkId);
+      b.setAttribute('aria-pressed', String(!!k));
+      if (k && b.dataset.emkN !== String(k)) b.dataset.emkN = String(k);
+      b.classList.toggle('emk-wide', !!k && k >= 100);
+    }
     for (const a of document.querySelectorAll('a[data-emk]')) {
       const lib = inLibrary(a.dataset.emk);
       let badge = a.querySelector('.emk-done');

@@ -703,7 +703,16 @@
       function renderActions() {
         $('actions').hidden = selected.size === 0;
         $('count').textContent = `已选 ${selected.size} 个`;
-        for (const card of document.querySelectorAll('.card')) card.setAttribute('aria-selected', String(selected.has(card.dataset.id)));
+        // 选中的标第几个：下载、入库就按这个顺序（点的先后；取消再选排到最后）
+        const order = new Map([...selected].map((id, i) => [id, i + 1]));
+        for (const card of $('grid').querySelectorAll('.card')) {
+          const k = order.get(card.dataset.id);
+          card.setAttribute('aria-selected', String(!!k));
+          const check = card.querySelector('.check');
+          if (!check) continue;
+          check.textContent = k ? String(k) : '✓';
+          check.style.fontSize = k >= 100 ? '10px' : '';
+        }
       }
 
       $('grid').addEventListener('click', (e) => {
