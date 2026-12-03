@@ -115,23 +115,38 @@
     }
   }
 
-  /** 给新出现的作品缩略图加选择圈（无限滚动、换页时也会调） */
+  /**
+   * 缩略图链接现在指向的作品。Pixiv 翻页、换标签时原地复用这些链接元素，只换链接和图：作品号每次现读，
+   * 不能只记第一次看到时的（以前记在元素上，翻到第 2 页以后点的圈选进去的是第 1 页同一个位置的作品）
+   */
+  const workOf = (a) => ARTWORK.exec(a?.getAttribute('href') ?? '')?.[1] ?? null;
+  const titleOf = (a) => (a.querySelector('img')?.getAttribute('alt') || a.getAttribute('aria-label') || '').trim();
+
+  /** 给新出现的作品缩略图加选择圈；复用了的（链接换成了别的作品）跟着换（无限滚动、换页时也会调） */
   function decorate() {
     for (const a of document.querySelectorAll('a[href*="/artworks/"]')) {
-      if (a.dataset.emk) continue;
-      const img = a.querySelector('img');
-      const id = ARTWORK.exec(a.getAttribute('href') ?? '')?.[1];
-      if (!img || !id) continue;
+      const id = workOf(a);
+      if (!id || !a.querySelector('img')) continue;
+      let b = a.querySelector(':scope > .emk-check');
+      if (a.dataset.emk === id && b) continue;
       a.dataset.emk = id;
-      if (getComputedStyle(a).position === 'static') a.style.position = 'relative';
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'emk-check';
+      if (!b) {
+        if (getComputedStyle(a).position === 'static') a.style.position = 'relative';
+        b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'emk-check';
+        b.setAttribute('aria-label', '选中，下载到 Emaki');
+        a.append(b);
+      }
       b.dataset.emkId = id;
-      b.dataset.emkTitle = (img.getAttribute('alt') || a.getAttribute('aria-label') || '').trim();
-      b.setAttribute('aria-label', '选中，下载到 Emaki');
-      a.append(b);
       if (!asked.has(id)) toStatus.add(id);
+    }
+    // 链接换成了不是作品的：圈和「已下载」拿掉
+    for (const a of document.querySelectorAll('a[data-emk]')) {
+      if (workOf(a)) continue;
+      a.querySelector(':scope > .emk-check')?.remove();
+      a.querySelector(':scope > .emk-done')?.remove();
+      delete a.dataset.emk;
     }
     if (toStatus.size) scheduleStatus();
     render();
@@ -209,10 +224,14 @@
       if (!b) return;
       e.preventDefault();
       e.stopPropagation();
-      const id = b.dataset.emkId;
+      // 按这个缩略图现在显示的作品选（元素可能刚被 Pixiv 换成了别的作品，圈上的记号还没跟上）
+      const a = b.closest('a');
+      const id = a ? workOf(a) : b.dataset.emkId;
+      if (!id) return;
       if (selected.has(id)) selected.delete(id);
-      else selected.set(id, b.dataset.emkTitle || '');
-      render();
+      else selected.set(id, a ? titleOf(a) : '');
+      if (a) decorate();
+      else render();
     },
     true,
   );
@@ -285,7 +304,7 @@
     }
   }
 
-  // Pixiv 是单页应用：换页、无限滚动都只改页面里的元素
+  // Pixiv 是单页应用：换页、无限滚动都只改页面里的元素（翻页时缩略图的链接元素留着、只换 href，所以也看 href 的变化）
   let path = location.pathname;
   let pending = false;
   new MutationObserver(() => {
@@ -300,7 +319,7 @@
       }
       decorate();
     });
-  }).observe(document.body, { childList: true, subtree: true });
+  }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
   decorate();
   const w = currentWork();
   if (w) recheck([w]);

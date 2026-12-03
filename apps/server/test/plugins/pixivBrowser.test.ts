@@ -371,7 +371,7 @@ describe('附带的 Pixiv 浏览', () => {
     await expectUgoira('33300003');
     // 导入记成插件；临时文件删掉了
     expect(ds.ctx.db.prepare("SELECT DISTINCT actor FROM command_log WHERE command = 'library.import'").pluck().all()).toEqual([
-      'plugin:pixiv-browser@0.6.2',
+      'plugin:pixiv-browser@0.6.3',
     ]);
     expect(readdirSync(ds.plugins.dataDir(ID))).not.toContain('dl');
     // 页面上标「已下载」
