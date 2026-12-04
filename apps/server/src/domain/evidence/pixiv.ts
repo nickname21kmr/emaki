@@ -3,7 +3,7 @@
  * pixiv_artwork_cache / pixiv_character_checks / pixiv_unavailable_posts 只在 domain/evidence/ 里写。
  *
  * Pixiv 只负责把投稿标签解释成「候选 + 置信度」证据，外加原创信号（附录 #2）：匹配器确认对上的候选置信度是 1，
- * 只是候选（有歧义、作品对不上、多页多角色……）的是 0；采不采纳由 decideAuto 按设置里 Pixiv 的自动阈值决定
+ * 只是候选（有歧义、作品对不上、多页多角色……）的是 0，同一作品别的页已经认出来的候选也算确认（corroboratedCandidate）；采不采纳由 decideAuto 按设置里 Pixiv 的自动阈值决定
  * （没单独设就用 autoAcceptThreshold），不再有自己的 automatic 判断和写死的 0.8。
  *
  * 资格（要不要联网去查）和模型一致：插画、漫画（动的插画、动的漫画也在内，D5；漫画页不看「未识别里也列出漫画页」，附录 #1）、没放下、
@@ -110,14 +110,44 @@ export function cacheArtwork(db: Db, artwork: CachedArtwork, fetchedAt: string):
   );
 }
 
+/** 同一作品里互相印证：这个候选至少在这么多页上已经认出来 */
+export const CORROBORATING_PAGES = 3;
+
 /**
- * 匹配器的结论 → 角色候选：确认对上的置信度 1、只是候选的 0；自建角色记占位标签和真引用（已经不在的跳过）
+ * 同一作品里互相印证（2026-12-04）：Pixiv 只给了候选（多页多个候选、有歧义……），但这个投稿别的页已经认出了其中一个，就是它。
+ * 条件：候选里只有这一个在别的页上认出来过（模型认出的、手动关联的、插件给的；不算 Pixiv 自己加的），
+ * 至少 CORROBORATING_PAGES 页，而且超过这个投稿在图库里的页数的一半。认出了两个候选的（真的多角色）不动。
+ * 返回印证上的候选标签，没有就是 null
  */
-export function pixivCandidates(db: Db, match: { tags: string[]; automatic: boolean }): CharacterCandidate[] {
-  const score = match.automatic ? PIXIV_CONFIDENCE.confirmed : PIXIV_CONFIDENCE.candidate;
+export function corroboratedCandidate(db: Db, postId: string, tags: readonly string[]): string | null {
+  if (!tags.length) return null;
+  const pages = stmt(db, `SELECT COUNT(*) FROM v_counted_images i WHERE i.source_site='pixiv' AND i.source_post_id=?`)
+    .pluck().get(postId) as number;
+  const recognized = stmt(db, `SELECT COALESCE(c.danbooru_tag,'emaki:character:'||c.id) AS tag, COUNT(DISTINCT ic.image_id) AS n
+    FROM image_characters ic JOIN v_counted_images i ON i.id=ic.image_id JOIN characters c ON c.id=ic.character_id
+    WHERE i.source_site='pixiv' AND i.source_post_id=? AND NOT (ic.decision='auto' AND ic.evidence_provider='pixiv')
+    GROUP BY 1`).all(postId) as { tag: string; n: number }[];
+  const hits = recognized.filter((r) => tags.includes(r.tag));
+  if (hits.length !== 1) return null;
+  const [hit] = hits as [{ tag: string; n: number }];
+  return hit.n >= CORROBORATING_PAGES && hit.n * 2 > pages ? hit.tag : null;
+}
+
+/**
+ * 匹配器的结论 → 角色候选：确认对上的置信度 1、只是候选的 0；自建角色记占位标签和真引用（已经不在的跳过）。
+ * 多页投稿里的形态（match.forms）只当候选；同一作品里印证上的（corroborated）算确认
+ */
+export function pixivCandidates(
+  db: Db,
+  match: { tags: string[]; automatic: boolean; forms?: string[] },
+  corroborated: string | null = null,
+): CharacterCandidate[] {
+  const scoreOf = (tag: string) =>
+    (match.automatic && !match.forms?.includes(tag)) || tag === corroborated ? PIXIV_CONFIDENCE.confirmed : PIXIV_CONFIDENCE.candidate;
   const out: CharacterCandidate[] = [];
   const alive = stmt(db, 'SELECT 1 FROM characters WHERE id = ? AND danbooru_tag IS NULL');
   for (const tag of match.tags) {
+    const score = scoreOf(tag);
     if (!CharacterCatalog.isCustomTag(tag)) {
       out.push({ tag, score });
       continue;

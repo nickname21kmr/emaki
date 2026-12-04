@@ -238,6 +238,10 @@ decideAuto(image: ImageFacts, evidence: Evidence[], current: Decisions, settings
     整本处理的合集现在不影响决定（本子的页照样按证据关联，角色在本子里出现的页数靠它），只影响要不要去查 Pixiv；类型变了照样重新评估。
   - 阈值按来源取自设置 `tagger.autoAcceptBySource`（`tagger` / `pixiv` / `plugin:<id>`），没设的来源用 `autoAcceptThreshold`。
     Pixiv 的证据只有两档置信度：匹配器确认对上（1）和只是候选（0），所以默认阈值下确认对上的自动关联，候选只作建议。
+    2026-12-04 起多页投稿还有两种情况算确认：一个候选是另一个的形态（Danbooru implication，ヴェールヌイ → 響），算一个角色，本体确认、形态仍是候选
+    （`services/pixiv/match.ts` 的 `forms`；不合并两个角色，`normalizeTag` 不变）；同一作品里互相印证：别的页（模型、手动、插件，不算 Pixiv 自己加的）
+    只认出候选里的一个、至少 3 页、超过这个投稿在图库里页数的一半，这个候选确认（`domain/evidence/pixiv.ts` 的 `corroboratedCandidate`），
+    这个投稿以前查过只给了候选的页一起换成新证据（分批下载时前面的页查得早）。迁移 059 让已有的只给了候选的图按新规则用缓存重新匹配一次。
   - `reevaluateAuto` 订阅 `evidence.changed`、`image.kindChanged`、`curation.shelvedChanged`、`curation.originalChanged`、`curation.vetoesChanged`、`collections.changed`、
     `root.modeChanged`、`catalog.merged`、`catalog.bindingChanged` 和补采纳命令声明的 `curation.autoRequested`；编目变了时评估证据里提到这些角色的图。
     自动标原创声明的是 `curation.autoOriginalChanged`（同一个事实，单独一个类型，免得它订阅到自己的输出成环）。

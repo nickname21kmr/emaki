@@ -21,6 +21,8 @@ import {
   clearPendingPixivCache as clearPendingCache,
   completePixivCheck,
   markPixivPostUnavailable,
+  corroboratedCandidate,
+  PIXIV_ELIGIBLE,
   PIXIV_ELIGIBLE_BASE,
   PIXIV_PENDING,
   pixivCandidates,
@@ -115,6 +117,10 @@ export async function syncPixivCharacters(
   const selectCurrent = db.prepare(`SELECT i.id,i.sha256 FROM v_counted_images i WHERE ${pending} AND i.source_post_id=@postId${scope}`);
   const current = (postId: string) => selectCurrent.all({ ...scopeParams, postId }) as { id: number; sha256: string }[];
   const liveCustom = db.prepare('SELECT 1 FROM characters WHERE id=? AND danbooru_tag IS NULL');
+  // 这个投稿以前查过、只给了候选的页（同一作品里印证上了时一起换成新证据：分批下载时，前面的页查的时候后面的页还没认出来）
+  const selectSuggested = db.prepare(`SELECT i.id,i.sha256 FROM v_counted_images i WHERE ${PIXIV_ELIGIBLE} AND i.source_post_id=?
+    AND EXISTS (SELECT 1 FROM pixiv_character_checks p WHERE p.image_id=i.id AND p.post_id=i.source_post_id AND p.sha256=i.sha256
+      AND p.checked_at IS NOT NULL AND p.result='suggested')`);
   // 这一轮自动加的（反应 reevaluateAuto 按 Pixiv 证据加的）：这张图上依据 Pixiv、在这一轮开始之后加的
   const roundLinks = db.prepare(`SELECT image_id, character_id, added_at FROM image_characters
     WHERE image_id IN (SELECT value FROM json_each(@ids)) AND decision='auto' AND evidence_provider='pixiv' AND added_at >= @since`);
@@ -210,13 +216,20 @@ export async function syncPixivCharacters(
     }
     const isOriginal = !!result.original;
     const noMatch = !result.tags.length && !isOriginal;
+    // 只给了候选的，看同一作品别的页认出来的是不是其中一个
+    const corroborated = !result.automatic && !isOriginal ? corroboratedCandidate(db, post.id, result.tags) : null;
+    const confirmed = result.automatic || corroborated !== null;
     // 这轮 Pixiv 给的结论（证据层面的）：补跑据此决定重不重试
-    const outcome = isOriginal ? 'original' : noMatch ? 'unmatched' : result.automatic ? 'linked' : 'suggested';
+    const outcome = isOriginal ? 'original' : noMatch ? 'unmatched' : confirmed ? 'linked' : 'suggested';
     const since = iso(ctx.clock());
-    const candidates = pixivCandidates(db, result);
+    const candidates = pixivCandidates(db, result, corroborated);
     // 整体替换这几张图的 Pixiv 证据；关联、原创由反应 reevaluateAuto 决定（同一个事务）。job:pixiv-tags 弱刷新
     const rows = ctx.apply(() => {
       const rows = stillCurrent();
+      if (corroborated) {
+        const seen = new Set(rows.map((r) => r.id));
+        rows.push(...(selectSuggested.all(post.id) as { id: number; sha256: string }[]).filter((r) => !seen.has(r.id)));
+      }
       const wasAuto = new Set(rows.filter((r) => autoOriginal.get(r.id)).map((r) => r.id));
       replaceEvidence(ctx, null, 'pixiv', rows.map((r) => ({ imageId: r.id, at: since, original: isOriginal, characters: candidates })));
       for (const r of rows) completePixivCheck(db, r.id, since, outcome);
@@ -230,7 +243,7 @@ export async function syncPixivCharacters(
     linked += new Set(added.map((l) => l.image_id)).size;
     original += marked.length;
     correctedOriginal += rows.filter((r) => r.wasAuto && !autoOriginal.get(r.id)).length;
-    if (!result.automatic && result.tags.length && !isOriginal) suggested += rows.length;
+    if (!confirmed && result.tags.length && !isOriginal) suggested += rows.length;
     if (noMatch) unmatched++;
     job.advance(1, summary());
   }

@@ -63,7 +63,14 @@ const RAW_WORK_NAMES_SQL = `
       WHERE d.category=3 AND d.not_found=0 AND j.type='text'
   `;
 type Row = { name: string; tag: string; category: number };
-type PixivMatch = { tags: string[]; automatic: boolean; original?: true; needsEnglishTranslation?: true };
+type PixivMatch = {
+  tags: string[];
+  automatic: boolean;
+  /** 多页投稿里另一个候选的形态（Danbooru implication 指向它）：本体自动关联，形态只当候选 */
+  forms?: string[];
+  original?: true;
+  needsEnglishTranslation?: true;
+};
 
 export type PixivMatcher = ((artwork: PixivArtwork, checkMissingEnglish?: boolean) => PixivMatch) & {
   /** discovery 新写入的标签：只按这些标签补进索引，不全量重建（全量一次一两秒，卡住主线程） */
@@ -392,13 +399,20 @@ export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights
     }
     // 只有经角色名确认的非原创人物才覆盖原创信号；短名碰撞不能否定原创。
     const original = (originalTag || artwork.isOriginal === true) && !hasNonOriginalCharacter;
+    // 同一投稿里一个候选是另一个的形态（Danbooru 的 implication：每张 ヴェールヌイ 也是 響）：算一个角色。
+    // 多页投稿照样按「只有一个角色」自动关联，关联的是本体，形态只当候选（页上是哪种形态模型认得出来的已经关联了）。
+    // 不把两个角色合并：normalizeTag 不变，名字不同的变体（Saber Alter）照样是另一个角色（用户 2026-09-28）。
+    let forms = tags.filter(tag => !tag.startsWith(CUSTOM)
+      && (copyrights.impliesClosure?.(tag) ?? []).some(base => base !== tag && tags.includes(normalizeTag(base))));
+    if (forms.length === tags.length) forms = [];
     // 两种原创信号都只参与兜底。确认到非原创角色时沿用正常的自动关联条件。
     const automatic = tags.length > 0 && !ambiguous && !unresolved
-      && (artwork.pageCount === 1 || tags.length === 1)
+      && (artwork.pageCount === 1 || tags.length - forms.length === 1)
       && tags.every(tag => tag.startsWith(CUSTOM) || (confirmedCharacters.has(tag) && (!original || worksFor(tag).every(w => w === 'original'))));
     const needsEnglishTranslation = !automatic && !original && !ambiguous && !unresolved && tags.length < 2
       && missingEnglish.size === 1 && [...missingEnglish].some(tag => (!tags.length || tags.includes(tag)) && worksFor(tag).length > 0);
-    return { tags, automatic, ...(original ? { original: true } : {}), ...(needsEnglishTranslation ? { needsEnglishTranslation: true } : {}) };
+    const onlyCandidates = automatic && artwork.pageCount !== 1 && forms.length ? { forms } : {};
+    return { tags, automatic, ...onlyCandidates, ...(original ? { original: true } : {}), ...(needsEnglishTranslation ? { needsEnglishTranslation: true } : {}) };
   };
   return Object.assign(match, {
     refresh(tags: string[]) {

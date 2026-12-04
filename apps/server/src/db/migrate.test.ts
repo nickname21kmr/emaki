@@ -61,11 +61,39 @@ describe('migrate', () => {
         VALUES (1, '123', '2026-11-27T00:00:00.622Z', NULL, NULL),
                (2, '123', '2026-11-27T00:00:00.622Z', 'before', 'dismissed'),
                (3, '123', '2026-11-27T00:00:00.622Z', 'before', 'suggested');`);
-    migrate(db);
+    // 只迁到 057（059 会把只给了候选的重排）
+    const dir57 = makeTmpDir('migrate57');
+    copyMigrations(dir57, 57);
+    migrate(db, { dir: dir57 });
     expect(db.prepare('SELECT * FROM pixiv_character_checks ORDER BY image_id').all()).toEqual([
       { image_id: 1, post_id: '123', sha256: 'file-a', checked_at: null, result: null },
       { image_id: 2, post_id: '123', sha256: 'file-b', checked_at: 'before', result: 'dismissed' },
       { image_id: 3, post_id: '123', sha256: 'file-c', checked_at: 'before', result: 'suggested' },
+    ]);
+  });
+
+  it('059：Pixiv 只给了候选、还没有角色也没归原创的图重排，按新规则重新匹配；别的结果不动', () => {
+    copyMigrations(dir, 58);
+    migrate(db, { dir });
+    db.exec(`INSERT INTO library_roots (id, path) VALUES (1, 'D:/x');
+      INSERT INTO characters (id, name, source, created_at) VALUES (1, '甲', 'custom', 'x');
+      INSERT INTO images (id, root_id, rel_path, file_name, width, height, bytes, format, sha256, added_at, modified_at, original_at)
+        VALUES (1, 1, 'a.png', 'a.png', 1, 1, 1, 'png', 'a', 'x', 'x', NULL),
+               (2, 1, 'b.png', 'b.png', 1, 1, 1, 'png', 'b', 'x', 'x', NULL),
+               (3, 1, 'c.png', 'c.png', 1, 1, 1, 'png', 'c', 'x', 'x', 'x'),
+               (4, 1, 'd.png', 'd.png', 1, 1, 1, 'png', 'd', 'x', 'x', NULL),
+               (5, 1, 'e.png', 'e.png', 1, 1, 1, 'png', 'e', 'x', 'x', NULL);
+      INSERT INTO image_characters (image_id, character_id, decision, actor, added_at) VALUES (2, 1, 'manual', 'user', 'x');
+      INSERT INTO pixiv_character_checks (image_id, post_id, sha256, checked_at, result)
+        VALUES (1, '1', 'a', 'before', 'suggested'), (2, '1', 'b', 'before', 'suggested'), (3, '1', 'c', 'before', 'suggested'),
+               (4, '1', 'd', 'before', 'dismissed'), (5, '1', 'e', 'before', 'unmatched');`);
+    migrate(db);
+    expect(db.prepare('SELECT image_id, checked_at, result FROM pixiv_character_checks ORDER BY image_id').all()).toEqual([
+      { image_id: 1, checked_at: null, result: null },
+      { image_id: 2, checked_at: 'before', result: 'suggested' },
+      { image_id: 3, checked_at: 'before', result: 'suggested' },
+      { image_id: 4, checked_at: 'before', result: 'dismissed' },
+      { image_id: 5, checked_at: 'before', result: 'unmatched' },
     ]);
   });
 
