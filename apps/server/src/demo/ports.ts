@@ -73,6 +73,7 @@ const FAKE_TOTALS: Record<JobKind, number> = {
   tag: 240,
   'danbooru-sync': 120,
   'pixiv-tags': 60,
+  'ai-check': 60,
   artists: 120,
   dedupe: 900,
   pose: 300,

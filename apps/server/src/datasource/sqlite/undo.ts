@@ -26,6 +26,7 @@ export type UndoTable =
   | 'work_evidence'
   | 'pixiv_character_checks'
   | 'character_vetoes'
+  | 'image_ai_marks'
   | 'exclusions'
   | 'library_roots'
   | 'duplicate_groups'

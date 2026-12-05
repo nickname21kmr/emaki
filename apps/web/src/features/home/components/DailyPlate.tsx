@@ -8,6 +8,7 @@ import { Button, SectionTitle, Spinner } from '@/components/ui';
 import { api } from '@/lib/api';
 import { formatDimensions } from '@/lib/format';
 import { useHotkey } from '@/lib/hotkeys';
+import { useAiPlugin } from '@/lib/plugins';
 import { useCharacter, useImage, useWorks } from '@/lib/queries';
 import { dayKey, daySeed } from '@/lib/random';
 import { useLightbox, usePrefs } from '@/lib/stores';
@@ -26,10 +27,12 @@ const TIERS: ListImagesQuery[] = [{ favorite: true }, { status: 'recognized' }, 
 
 function useDailyPlate(seed: number) {
   const blur = usePrefs((s) => s.blurSensitive);
+  // 「AI 图」插件的「今日一枚不抽 AI 图」（docs/plugins.md 12.13）
+  const noAi = useAiPlugin().excludeDaily;
   return useQuery({
-    queryKey: ['images', 'daily', seed, blur],
+    queryKey: ['images', 'daily', seed, blur, noAi],
     queryFn: async (): Promise<ImageItem | null> => {
-      const base: ListImagesQuery = { kind: ['illustration'], sort: 'random', seed, limit: 1, ...showcaseQuery(blur) };
+      const base: ListImagesQuery = { kind: ['illustration'], sort: 'random', seed, limit: 1, ...showcaseQuery(blur), ...(noAi && { ai: false }) };
       for (const extra of TIERS) {
         const page = await api.images({ ...base, ...extra });
         if (page.items[0]) return page.items[0];

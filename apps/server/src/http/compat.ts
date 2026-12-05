@@ -8,6 +8,7 @@ import type { BulkCollectionsBody, BulkImagesBody, UpdateImageBody } from '@emak
 import {
   ImageIds,
   LinkCollectionsInput,
+  SetAiInput,
   SetArtistsInput,
   SetCollectionKindInput,
   SetFavoriteInput,
@@ -35,6 +36,7 @@ export const BULK_IMAGE_ACTIONS = {
   favorite: { command: 'curation.setFavorite', params: SetFavoriteInput.pick({ value: true }) },
   shelve: { command: 'curation.setShelved', params: SetShelvedInput.pick({ value: true }) },
   original: { command: 'curation.setOriginal', params: SetOriginalInput.pick({ value: true }) },
+  ai: { command: 'curation.setAi', params: SetAiInput.pick({ value: true }) },
   rating: { command: 'curation.setRating', params: SetRatingInput.pick({ value: true }) },
   kind: { command: 'curation.setKind', params: SetKindInput.pick({ value: true }) },
   trash: { command: 'library.trash', params: z.object({}) },
@@ -66,6 +68,7 @@ export function bulkImagesCall(body: BulkImagesBody): Call {
     case 'favorite':
     case 'shelve':
     case 'original':
+    case 'ai':
     case 'rating':
     case 'kind':
       return { name: command, input: { ids, value: a.value } };

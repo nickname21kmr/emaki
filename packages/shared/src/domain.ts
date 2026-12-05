@@ -216,6 +216,21 @@ export interface ImageDetail extends ImageItem {
   artists: ImageArtist[];
   /** 用户手动改过画师：识别、补跑都不再动 */
   artistsManual: boolean;
+  /** 算不算 AI 图、依据什么（「AI 图」插件启用时才有，停用时是 null；docs/plugins.md 12.13） */
+  ai: ImageAiMark | null;
+}
+
+/**
+ * 一张图算不算 AI 图（「AI 图」插件）。依据：manual 你标的（之后自动的不再改它）；pixiv Pixiv 官方的 AI 标注（投稿的 aiType）；
+ * tag 投稿标签（2022 年 10 月以前的、已删的投稿）；null 没有依据（不是 Pixiv 的图，或者 Pixiv 上没有 AI 标注）
+ */
+export interface ImageAiMark {
+  ai: boolean;
+  source: 'manual' | 'pixiv' | 'tag' | null;
+  /** source = tag 时是哪个标签 */
+  tag: string | null;
+  /** Pixiv 的图、还没去 Pixiv 查过 */
+  pending: boolean;
 }
 
 /** 一条「图 ↔ 角色」关联的来历（看图器的角色栏用）。完整来历（规则、actor、时间）在库里，见 docs/core-architecture.md 第 2.2 节 */

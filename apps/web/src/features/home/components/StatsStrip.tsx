@@ -6,6 +6,7 @@ import { Link } from 'react-router';
 import { RollingNumber, Skeleton } from '@/components/ui';
 import { cn } from '@/lib/cn';
 import { formatBytes, formatCount, formatPercent, formatRelative } from '@/lib/format';
+import { useAiPlugin } from '@/lib/plugins';
 import { useWorks } from '@/lib/queries';
 import { splitBytes } from '../utils';
 import { WeekBars } from './WeekBars';
@@ -34,6 +35,8 @@ export function StatsStrip({ summary: s }: { summary: LibrarySummary }) {
       : s.added.lastAt
         ? `上次新收 ${formatRelative(s.added.lastAt)}`
         : undefined;
+  // 「AI 图」插件的「统计不算 AI 图」（docs/plugins.md 12.13）：插画张数扣掉 AI 图，另外写一句
+  const aiOut = useAiPlugin().excludeStats ? s.images.ai : 0;
   const size = splitBytes(s.images.bytes);
   const avg = s.images.averageBytes !== null ? formatBytes(s.images.averageBytes) : null;
 
@@ -41,12 +44,20 @@ export function StatsStrip({ summary: s }: { summary: LibrarySummary }) {
     <section aria-label="图库概况" className={GRID}>
       <StatCell
         index={0}
-        to="/gallery"
+        to={aiOut > 0 ? '/gallery?ai=0' : '/gallery'}
         label="张插画"
-        hint={[firstHint, s.images.annex > 0 && annexOn ? `另有 ${formatCount(s.images.annex)} 张在别册` : ''].filter(Boolean).join(' · ') || undefined}
+        hint={
+          [
+            firstHint,
+            s.images.annex > 0 && annexOn ? `另有 ${formatCount(s.images.annex)} 张在别册` : '',
+            aiOut > 0 ? `${formatCount(aiOut)} 张 AI 图不算` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ') || undefined
+        }
         aside={week > 0 ? <WeekBars days={s.added.last7Days} /> : null}
       >
-        <RollingNumber id="images" value={s.images.illustrations} size="xl" className={NUMERAL} />
+        <RollingNumber id="images" value={s.images.illustrations - aiOut} size="xl" className={NUMERAL} />
       </StatCell>
 
       <StatCell

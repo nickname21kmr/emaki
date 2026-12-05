@@ -89,6 +89,11 @@
     "undoable: true",
     "input: {\"type\":\"object\",\"properties\":{\"ids\":{\"minItems\":1,\"maxItems\":5000,\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"ids\"]}"
   ],
+  "command:curation.setAi": [
+    "scope: curate",
+    "undoable: true",
+    "input: {\"type\":\"object\",\"properties\":{\"ids\":{\"minItems\":1,\"maxItems\":5000,\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"value\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"const\":\"auto\"}]}},\"required\":[\"ids\",\"value\"]}"
+  ],
   "command:curation.setArtists": [
     "scope: curate",
     "undoable: true",
@@ -445,6 +450,9 @@
     "signature: (): string",
     "version: 1"
   ],
+  "job:ai-check": [
+    "run: (任务上下文) => 一句话 | 没有"
+  ],
   "job:artists": [
     "run: (任务上下文) => 一句话 | 没有"
   ],
@@ -548,7 +556,7 @@
   ],
   "query:images.list": [
     "scope: read",
-    "input: {\"type\":\"object\",\"properties\":{\"characterId\":{\"type\":\"string\"},\"workId\":{\"type\":\"string\"},\"status\":{\"type\":\"string\",\"enum\":[\"recognized\",\"unrecognized\",\"excluded\"]},\"rating\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"general\",\"sensitive\",\"questionable\",\"explicit\"]}},{\"type\":\"string\"}]},\"q\":{\"type\":\"string\"},\"orientation\":{\"type\":\"string\",\"enum\":[\"portrait\",\"landscape\",\"square\"]},\"theme\":{\"type\":\"string\",\"enum\":[\"legs\",\"chest\",\"swim\",\"kemono\",\"costume\",\"multi\"]},\"tags\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100}},{\"type\":\"string\"}]},\"tagsAll\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100}},{\"type\":\"string\"}]},\"tagsNone\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100}},{\"type\":\"string\"}]},\"favorite\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"original\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"kind\":{\"anyOf\":[{\"type\":\"string\",\"const\":\"all\"},{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"illustration\",\"comic\",\"screenshot\",\"text\",\"photo\",\"meme\"]}},{\"type\":\"string\"}]}]},\"animated\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"rated\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"seed\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1073741823},\"sort\":{\"type\":\"string\",\"enum\":[\"addedAt\",\"modifiedAt\",\"fileName\",\"bytes\",\"random\",\"page\"]},\"collectionId\":{\"type\":\"string\",\"minLength\":1},\"collapseCollections\":{\"anyOf\":[{\"type\":\"string\",\"const\":\"auto\"},{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]}]},\"includeWholeCollections\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"imageIds\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\"}},{\"type\":\"string\"}]},\"similarTo\":{\"type\":\"string\"},\"artist\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200},\"poseClass\":{\"type\":\"string\",\"pattern\":\"^[a-z]+_\\\\d{2}$\"},\"posewearPose\":{\"type\":\"string\",\"pattern\":\"^(full_single|full_sexy|upper80v2|pair)_P\\\\d{3}$\"},\"posewearReliable\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"order\":{\"type\":\"string\",\"enum\":[\"asc\",\"desc\"]},\"cursor\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200}}}"
+    "input: {\"type\":\"object\",\"properties\":{\"characterId\":{\"type\":\"string\"},\"workId\":{\"type\":\"string\"},\"status\":{\"type\":\"string\",\"enum\":[\"recognized\",\"unrecognized\",\"excluded\"]},\"rating\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"general\",\"sensitive\",\"questionable\",\"explicit\"]}},{\"type\":\"string\"}]},\"q\":{\"type\":\"string\"},\"orientation\":{\"type\":\"string\",\"enum\":[\"portrait\",\"landscape\",\"square\"]},\"theme\":{\"type\":\"string\",\"enum\":[\"legs\",\"chest\",\"swim\",\"kemono\",\"costume\",\"multi\"]},\"tags\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100}},{\"type\":\"string\"}]},\"tagsAll\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100}},{\"type\":\"string\"}]},\"tagsNone\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":100}},{\"type\":\"string\"}]},\"favorite\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"original\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"ai\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"kind\":{\"anyOf\":[{\"type\":\"string\",\"const\":\"all\"},{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"illustration\",\"comic\",\"screenshot\",\"text\",\"photo\",\"meme\"]}},{\"type\":\"string\"}]}]},\"animated\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"rated\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"seed\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":1073741823},\"sort\":{\"type\":\"string\",\"enum\":[\"addedAt\",\"modifiedAt\",\"fileName\",\"bytes\",\"random\",\"page\"]},\"collectionId\":{\"type\":\"string\",\"minLength\":1},\"collapseCollections\":{\"anyOf\":[{\"type\":\"string\",\"const\":\"auto\"},{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]}]},\"includeWholeCollections\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"imageIds\":{\"anyOf\":[{\"type\":\"array\",\"items\":{\"type\":\"string\"}},{\"type\":\"string\"}]},\"similarTo\":{\"type\":\"string\"},\"artist\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":200},\"poseClass\":{\"type\":\"string\",\"pattern\":\"^[a-z]+_\\\\d{2}$\"},\"posewearPose\":{\"type\":\"string\",\"pattern\":\"^(full_single|full_sexy|upper80v2|pair)_P\\\\d{3}$\"},\"posewearReliable\":{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]},\"order\":{\"type\":\"string\",\"enum\":[\"asc\",\"desc\"]},\"cursor\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200}}}"
   ],
   "query:images.movePreview": [
     "scope: read",
@@ -672,7 +680,7 @@
   ],
   "query:unrecognized.list": [
     "scope: read",
-    "input: {\"type\":\"object\",\"properties\":{\"cursor\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"area\":{\"type\":\"string\",\"enum\":[\"art\",\"annex\"]},\"bucket\":{\"type\":\"string\",\"enum\":[\"suggested\",\"unsure\",\"untagged\",\"shelved\"]},\"theme\":{\"type\":\"string\",\"enum\":[\"legs\",\"chest\",\"nsfw\",\"swim\",\"kemono\",\"costume\",\"multi\",\"other\",\"comic\",\"odd\"]},\"kind\":{\"type\":\"string\",\"enum\":[\"screenshot\",\"text\",\"photo\",\"meme\"]},\"artKind\":{\"type\":\"string\",\"enum\":[\"illustration\",\"comic\"]},\"collapseCollections\":{\"anyOf\":[{\"type\":\"string\",\"const\":\"auto\"},{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]}]}}}"
+    "input: {\"type\":\"object\",\"properties\":{\"cursor\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":200},\"area\":{\"type\":\"string\",\"enum\":[\"art\",\"annex\"]},\"bucket\":{\"type\":\"string\",\"enum\":[\"suggested\",\"unsure\",\"untagged\",\"shelved\"]},\"theme\":{\"type\":\"string\",\"enum\":[\"legs\",\"chest\",\"nsfw\",\"swim\",\"kemono\",\"costume\",\"multi\",\"other\",\"comic\",\"odd\",\"ai\"]},\"kind\":{\"type\":\"string\",\"enum\":[\"screenshot\",\"text\",\"photo\",\"meme\"]},\"artKind\":{\"type\":\"string\",\"enum\":[\"illustration\",\"comic\"]},\"collapseCollections\":{\"anyOf\":[{\"type\":\"string\",\"const\":\"auto\"},{\"anyOf\":[{\"type\":\"boolean\"},{\"type\":\"string\",\"enum\":[\"0\",\"1\",\"true\",\"false\"]}]}]}}}"
   ],
   "query:unrecognized.summary": [
     "scope: read",
@@ -714,7 +722,7 @@
   ],
   "reaction:invalidateCaches": [
     "phase: after",
-    "on: image.added, image.gone, image.returned, image.fileChanged, image.moved, image.trashed, image.restored, image.kindChanged, image.animatedChanged, image.sourceChanged, evidence.changed, curation.charactersChanged, curation.originalChanged, curation.autoOriginalChanged, curation.autoRequested, curation.shelvedChanged, curation.ratingChanged, curation.favoriteChanged, curation.artistsChanged, curation.vetoesChanged, visibility.rulesChanged, visibility.changed, pose.changed, root.visibilityChanged, root.modeChanged, catalog.characterChanged, catalog.merged, catalog.bindingChanged, collections.changed, duplicates.changed, settings.changed, plugins.changed, library.opened",
+    "on: image.added, image.gone, image.returned, image.fileChanged, image.moved, image.trashed, image.restored, image.kindChanged, image.animatedChanged, image.sourceChanged, evidence.changed, curation.charactersChanged, curation.originalChanged, curation.autoOriginalChanged, curation.aiChanged, curation.autoRequested, curation.shelvedChanged, curation.ratingChanged, curation.favoriteChanged, curation.artistsChanged, curation.vetoesChanged, visibility.rulesChanged, visibility.changed, pose.changed, root.visibilityChanged, root.modeChanged, catalog.characterChanged, catalog.merged, catalog.bindingChanged, collections.changed, duplicates.changed, settings.changed, plugins.changed, library.opened",
     "always: true"
   ],
   "reaction:markDedupeDirty": [
@@ -788,6 +796,10 @@
     "phase: queue",
     "on: root.visibilityChanged"
   ],
+  "reaction:scheduleAi": [
+    "phase: queue",
+    "on: image.sourceChanged"
+  ],
   "reaction:schedulePixiv": [
     "phase: queue",
     "on: image.sourceChanged, image.kindChanged, curation.shelvedChanged, curation.originalChanged, curation.charactersChanged, visibility.changed, root.modeChanged, collections.changed"
@@ -795,6 +807,10 @@
   "reaction:staleFileEvidence": [
     "phase: tx",
     "on: image.fileChanged"
+  ],
+  "reaction:syncAiPlugin": [
+    "phase: after",
+    "on: plugins.changed"
   ],
   "term:count.unit": [
     "signature: (a = 'i'): string",

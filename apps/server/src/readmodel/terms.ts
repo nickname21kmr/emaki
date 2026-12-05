@@ -206,6 +206,24 @@ export const TERM_POINTS = [
 
 // ------------------------------------------------------------------ 其他展示口径
 
-/** 「没认出」的画面主题：存的 theme 加上查询时判定的漫画、不像插画、敏感（与 services/classify/theme.ts 的 resolveTheme 一致） */
-export const THEME_EXPR = `CASE WHEN i.content_kind = 'comic' THEN 'comic' WHEN i.theme = 'odd' THEN 'odd'
-    WHEN ${SENSITIVE_SQL} THEN 'nsfw' ELSE COALESCE(i.theme, 'other') END`;
+/**
+ * 是 AI 图（「AI 图」插件，docs/plugins.md 12.13；表只在 domain/ai/ 写）：手动改的优先，其次 Pixiv 投稿的结论，都没有就不是。
+ * 插件停用时调用方不用它。a 是 images（或视图）的别名；两个子查询都按主键找
+ */
+export const IS_AI = (a = 'i'): string => `COALESCE((SELECT m.ai FROM image_ai_marks m WHERE m.image_id = ${a}.id),
+    (SELECT p.ai FROM pixiv_ai_posts p WHERE ${a}.source_site = 'pixiv' AND p.post_id = ${a}.source_post_id), 0) = 1`;
+/**
+ * 同一口径的集合写法：AI 图的 id（手动标成 AI 的，加上 Pixiv 投稿是 AI、没有手动改过的）。数全库、分组时比逐行的 IS_AI 快
+ * （集合只算一次；4 万张图实测 23 ms 对 58 ms），翻页找前几十张时逐行的快
+ */
+export const AI_IMAGE_IDS = `SELECT m.image_id FROM image_ai_marks m WHERE m.ai = 1
+  UNION ALL SELECT x.id FROM pixiv_ai_posts p JOIN images x ON x.source_site = 'pixiv' AND x.source_post_id = p.post_id
+  WHERE p.ai = 1 AND NOT EXISTS (SELECT 1 FROM image_ai_marks m WHERE m.image_id = x.id)`;
+
+/**
+ * 「没认出」的画面主题：存的 theme 加上查询时判定的漫画、不像插画、敏感（与 services/classify/theme.ts 的 resolveTheme 一致）。
+ * ai：「AI 图」插件启用着，漫画以外的 AI 图单独一组（排在不像插画、敏感前面）
+ */
+export const themeExpr = (ai = false): string => `CASE WHEN i.content_kind = 'comic' THEN 'comic'${ai ? ` WHEN i.id IN (${AI_IMAGE_IDS}) THEN 'ai'` : ''}
+    WHEN i.theme = 'odd' THEN 'odd' WHEN ${SENSITIVE_SQL} THEN 'nsfw' ELSE COALESCE(i.theme, 'other') END`;
+export const THEME_EXPR = themeExpr(false);

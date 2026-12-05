@@ -59,6 +59,8 @@ export const SLOTS = {
     entries: [
       e('lightbox.favorite', '收藏', 'f'),
       e('lightbox.original', '原创', 'o'),
+      // 「AI 图」插件的（docs/plugins.md 12.13）：插件停用时不画
+      e('lightbox.ai', 'AI 图'),
       e('lightbox.reveal', '在文件夹中显示'),
       e('lightbox.exclude', '排除', 'e'),
       e('lightbox.trash', '移到回收站'),

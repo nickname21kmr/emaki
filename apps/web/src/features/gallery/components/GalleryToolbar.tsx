@@ -38,6 +38,7 @@ import { cn } from '@/lib/cn';
 import { api } from '@/lib/api';
 import { plainTag, themeItems, themeSentence } from '@/lib/customTheme';
 import { RATING_LABEL } from '@/lib/format';
+import { useAiPlugin } from '@/lib/plugins';
 import { usePrefs } from '@/lib/stores';
 import {
   ORIENTATIONS,
@@ -118,7 +119,29 @@ export function GalleryToolbar({
   const [sheetOpen, setSheetOpen] = useState(false);
   // 手机上「筛选」按钮旁边的数：开着几个筛选
   const active =
-    filters.tags.length + filters.rating.length + (filters.orientation ? 1 : 0) + (filters.animated ? 1 : 0) + (filters.theme ? 1 : 0) + (filters.custom ? 1 : 0);
+    filters.tags.length +
+    filters.rating.length +
+    (filters.orientation ? 1 : 0) +
+    (filters.animated ? 1 : 0) +
+    (filters.theme ? 1 : 0) +
+    (filters.custom ? 1 : 0) +
+    (filters.ai !== undefined ? 1 : 0);
+  // 「AI 图」插件启用着才有这一组（docs/plugins.md 12.13）
+  const aiOn = useAiPlugin().on;
+  const aiChips = (
+    <>
+      <Tooltip content="只看 AI 图：Pixiv 标了 AI 的、带 AI 标签的、你标的">
+        <Chip size="sm" selected={filters.ai === true} onClick={() => update({ ai: filters.ai === true ? undefined : true })}>
+          只看
+        </Chip>
+      </Tooltip>
+      <Tooltip content="不看 AI 图">
+        <Chip size="sm" selected={filters.ai === false} onClick={() => update({ ai: filters.ai === false ? undefined : false })}>
+          不看
+        </Chip>
+      </Tooltip>
+    </>
+  );
 
   const tagChips = filters.tags.map((t) => (
     <TagFilterChip key={t} tag={t} onRemove={() => update({ tags: filters.tags.filter((x) => x !== t) })} />
@@ -229,6 +252,7 @@ export function GalleryToolbar({
                 {orientChips}
                 {animatedChip && animatedChipEl}
               </SheetGroup>
+              {aiOn && <SheetGroup label="AI 图">{aiChips}</SheetGroup>}
               <SheetGroup label="画面">
                 {themeChips}
                 {newThemeChip}
@@ -266,6 +290,14 @@ export function GalleryToolbar({
                 <>
                   <Divider />
                   {animatedChipEl}
+                </>
+              )}
+
+              {aiOn && (
+                <>
+                  <Divider />
+                  <GroupLabel>AI 图</GroupLabel>
+                  {aiChips}
                 </>
               )}
 

@@ -2,7 +2,7 @@ import type {
   ID,
   Settings,
 } from '@emaki/shared';
-import { REMOVED_ROOT_KEEP_DAYS } from '@emaki/shared';
+import { AI_PLUGIN_ID, REMOVED_ROOT_KEEP_DAYS } from '@emaki/shared';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { EventBus } from '../../core/events.ts';
@@ -59,6 +59,7 @@ import { config } from '../../config.ts';
 import { pendingPixivCount, queueUnseenPixivAnimations, syncPixivCharacters } from '../../services/pixiv/sync.ts';
 import { syncDanbooruMirror } from '../../services/pixiv/mirror.ts';
 import { pendingMirrorCount } from '../../domain/evidence/danbooruMirror.ts';
+import { readyAiPosts, syncAiMarks } from '../../services/ai/job.ts';
 import { refreshPixivAliases } from '../../services/pixiv/aliases.ts';
 import { createPixivDiscovery } from '../../services/pixiv/discovery.ts';
 import { DanbooruClient } from '../../services/danbooru/client.ts';
@@ -272,6 +273,15 @@ export class SqliteDataSource {
         }),
       },
     });
+    // 「AI 图」插件（内置，默认停用，docs/plugins.md 12.13）：启用了才去 Pixiv 取投稿的 AI 标注
+    ds.aiWasOn = ds.aiOn();
+    ds.pipeline.register({
+      ai: {
+        enabled: () => ds.aiOn(),
+        pendingCount: () => readyAiPosts(ds.ctx).length,
+        run: (job) => syncAiMarks(ds.ctx, job),
+      },
+    });
     ds.pipeline.register({
       artists: {
         enabled: () => readSettings(db).tagger.artists,
@@ -467,7 +477,7 @@ export class SqliteDataSource {
     this.collectionQueries = new CollectionQueries(this.ctx, this.collections, this.derived, () => this.makeCatalog().catalog);
     this.library = new LibraryQueries(this.ctx, this.derived, () => this.collectionQueries.stats());
     this.pendingTrash = new PendingTrash(this.ctx, { trashImpl: this.ports.trashImpl, checkRoot: this.ports.checkRecyclable });
-    this.unrecognized = new UnrecognizedQueries(this.ctx, () => this.makeCatalog().catalog, softMs);
+    this.unrecognized = new UnrecognizedQueries(this.ctx, () => this.makeCatalog().catalog, softMs, () => this.aiOn());
     this.characters = new CharacterMutations(this.ctx, this.derived, () => this.danbooru, () => this.makeCatalog().catalog);
     this.exclusions = new ExclusionQueries(this.ctx);
     this.changes = new ChangeLog(this.ctx);
@@ -556,6 +566,8 @@ export class SqliteDataSource {
         !!ids.length &&
         !!db.prepare('SELECT 1 FROM images WHERE id IN (SELECT value FROM json_each(?)) AND artist_manual = 0 AND artist_checked_at IS NULL LIMIT 1').get(JSON.stringify(ids)),
       pendingPixiv: () => pendingPixivCount(this.ctx) > 0,
+      aiPluginChanged: () => this.aiPluginChanged(),
+      requestAi: () => this.pipeline.requestAiAuto(),
     };
     const engine = engineReactions(hooks, this.events);
     p.register(
@@ -573,6 +585,25 @@ export class SqliteDataSource {
       ...catalogReactions(() => this.danbooru),
       ...engine.after,
     );
+  }
+
+  /** 「AI 图」插件启用着没有（docs/plugins.md 12.13）：查询、看图器、任务链都按它 */
+  aiOn(): boolean {
+    return this.plugins.builtinEnabled(AI_PLUGIN_ID);
+  }
+
+  /** 上次看到的「AI 图」插件启用状态：插件变了的时候对一下，刚启用就开始查，刚停用就停下 */
+  private aiWasOn: boolean | null = null;
+  private aiPluginChanged(): void {
+    const on = this.aiOn();
+    const was = this.aiWasOn;
+    this.aiWasOn = on;
+    if (on === was) return;
+    if (on) {
+      if (was === false) this.pipeline.requestAi();
+      return;
+    }
+    for (const j of this.ctx.jobs.list()) if (j.kind === 'ai-check' && (j.status === 'queued' || j.status === 'running')) this.ctx.jobs.cancel(j.id);
   }
 
   /** 文件监听（T08）；测试里 autoJobs=false 时不启动 */

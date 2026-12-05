@@ -2,7 +2,7 @@
 // 用法：node analyze.mjs [--private] [--undated-roots 1,2] [--out 目录]
 //   --private：加上尺度、部位、画面关系、服装（只给本人看）；默认不算
 import path from 'node:path';
-import { any, args, has, isFemaleOnly, isNsfw, loadIllustrations, loadUnits, median, MINOR, openSnapshot, periodsOf, readJson, share, SKILL_DIR, writeJson } from './lib.mjs';
+import { aiExcluded, any, args, has, isFemaleOnly, isNsfw, loadIllustrations, loadUnits, median, MINOR, openSnapshot, periodsOf, readJson, share, SKILL_DIR, writeJson } from './lib.mjs';
 
 const A = args();
 const undated = (A.get('--undated-roots') ?? '').split(',').filter(Boolean).map(Number);
@@ -17,7 +17,7 @@ const perW = {};
 for (const u of U) perW[u.per] = (perW[u.per] ?? 0) + u.w;
 const i18n = new Map(db.prepare('SELECT tag, zh, post_count AS pc FROM tag_i18n').all().map((t) => [t.tag, t]));
 const zh = (n) => i18n.get(n)?.zh ?? n.replace(/_/g, ' ');
-const D = { generatedAt: new Date().toISOString(), periods: P, perW, mixedModels: mixed, uncovered, sampled, minorShare, private: A.private };
+const D = { generatedAt: new Date().toISOString(), periods: P, perW, mixedModels: mixed, uncovered, sampled, minorShare, private: A.private, aiExcluded: aiExcluded(db) };
 
 // ---------------------------------------------------------------- 概况
 const kinds = Object.fromEntries(

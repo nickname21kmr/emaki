@@ -11,8 +11,9 @@ import {
   type UnrecognizedSummary,
   type UnrecognizedTheme,
 } from '@emaki/shared';
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router';
+import { useAiPlugin } from '@/lib/plugins';
 import { useUnrecognizedSummary } from '@/lib/queries';
 import { useSelection } from '@/lib/stores';
 
@@ -36,7 +37,10 @@ export function useUnrecognizedParams(pendingBooks = 0, books = true) {
   const [sp, setSp] = useSearchParams();
   const area: UnrecognizedArea = pick(UNRECOGNIZED_AREAS, sp.get('area')) ?? 'art';
   const bucket = area === 'art' ? pick(VIEWS, sp.get('bucket')) : undefined;
-  const theme = area === 'art' && bucket === 'unsure' ? pick(UNRECOGNIZED_THEMES, sp.get('theme')) : undefined;
+  // 「AI 图」一组只在插件启用时有（docs/plugins.md 12.13）：停用时地址里写了也换成别的组
+  const aiOn = useAiPlugin().on;
+  const themes = useMemo(() => (aiOn ? UNRECOGNIZED_THEMES : UNRECOGNIZED_THEMES.filter((t) => t !== 'ai')), [aiOn]);
+  const theme = area === 'art' && bucket === 'unsure' ? pick(themes, sp.get('theme')) : undefined;
   const kind = area === 'annex' ? pick(UNRECOGNIZED_ANNEX_KINDS, sp.get('kind')) : undefined;
   const artKind: UnrecognizedArtKind | undefined = area === 'art' ? pick(UNRECOGNIZED_ART_KINDS, sp.get('artKind')) : undefined;
   // 不筛时和页面别处用的是同一份缓存
@@ -55,7 +59,7 @@ export function useUnrecognizedParams(pendingBooks = 0, books = true) {
       if (!b) b = (['suggested', 'unsure', 'untagged'] as const).find((x) => summary.art[x] > 0) ?? (pendingBooks > 0 ? 'books' : 'suggested');
       if (b === 'shelved' && summary.art.shelved === 0) b = 'suggested';
       set('bucket', b);
-      if (b === 'unsure') set('theme', theme ?? UNRECOGNIZED_THEMES.find((t) => summary.art.themes[t] > 0) ?? 'legs');
+      if (b === 'unsure') set('theme', theme ?? themes.find((t) => summary.art.themes[t] > 0) ?? 'legs');
       else set('theme', undefined);
       set('kind', undefined);
     } else {
@@ -65,7 +69,7 @@ export function useUnrecognizedParams(pendingBooks = 0, books = true) {
       set('artKind', undefined);
     }
     if (next.toString() !== sp.toString()) setSp(next, { replace: true });
-  }, [summary, pendingBooks, books, area, bucket, theme, kind, artKind, sp, setSp]);
+  }, [summary, pendingBooks, books, area, bucket, theme, themes, kind, artKind, sp, setSp]);
 
   const go = (patch: Record<string, string | undefined>) => {
     const next = new URLSearchParams(sp);

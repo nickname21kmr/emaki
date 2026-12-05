@@ -5,7 +5,7 @@
  *
  * 安全模式：地址带 ?safe 打开，这个标签页之后一直是安全模式（只用内置插件、全部按原样），?safe=0 退出。
  */
-import { builtinPluginsState, type NavEntry, type NavSection, type OverrideKey, type OverrideValue, type PluginsState } from '@emaki/shared';
+import { AI_PLUGIN_ID, AI_SETTINGS, builtinPluginsState, SETTING_ON, type NavEntry, type NavSection, type OverrideKey, type OverrideValue, type PluginsState } from '@emaki/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { api } from './api';
@@ -78,4 +78,23 @@ export function useNavLabel(id: string, fallback: string): string {
   const nav = useNav();
   for (const list of Object.values(nav)) for (const n of list) if (n.id === id) return n.label;
   return fallback;
+}
+
+/** 「AI 图」插件（内置，默认停用，docs/plugins.md 12.13）：启用没有、两个开关。停用时界面上一律不出现 AI 相关的东西 */
+export interface AiPlugin {
+  on: boolean;
+  /** 今日一枚不抽 AI 图 */
+  excludeDaily: boolean;
+  /** 首页统计条的插画张数（和喜好报告）不算 AI 图 */
+  excludeStats: boolean;
+}
+
+export function useAiPlugin(): AiPlugin {
+  const { state } = usePlugins();
+  const p = state.plugins.find((x) => x.id === AI_PLUGIN_ID);
+  const on = !!p?.enabled;
+  const setting = (id: string) => on && p?.settings?.find((s) => s.id === id)?.value === SETTING_ON;
+  const excludeDaily = setting(AI_SETTINGS.excludeDaily);
+  const excludeStats = setting(AI_SETTINGS.excludeStats);
+  return useMemo(() => ({ on, excludeDaily, excludeStats }), [on, excludeDaily, excludeStats]);
 }

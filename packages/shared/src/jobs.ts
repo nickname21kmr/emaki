@@ -108,6 +108,18 @@ export const JOB_KINDS = {
     verb: '查询中',
     glyph: 'P',
   },
+  // 「AI 图」插件（内置，默认停用，docs/plugins.md 12.13）：启用了才跑，去 Pixiv 取投稿的 AI 标注；不在 jobs.start 里，启用插件时排上
+  'ai-check': {
+    label: '查 AI 标注',
+    lane: 'io',
+    priority: 7,
+    cancellable: true,
+    startable: false,
+    pausable: true,
+    network: true,
+    verb: '查询中',
+    glyph: 'AI',
+  },
   // 按姿势找图（实验）：设置里打开才跑；不在 jobs.start 里，经 pose.extract 启动
   pose: {
     label: '提取姿势',

@@ -119,6 +119,8 @@ export const SetKindInput = z.object({
 export const SetShelvedInput = z.object({ ids: ImageIds, value: z.boolean() });
 /** 归为原创（true）/ 移出原创（false） */
 export const SetOriginalInput = z.object({ ids: ImageIds, value: z.boolean() });
+/** 「AI 图」插件：手动标成 AI（true）/ 不是 AI（false）/ 恢复自动判断（'auto'） */
+export const SetAiInput = z.object({ ids: ImageIds, value: z.union([z.boolean(), z.literal('auto')]) });
 export const SetArtistsInput = z.object({
   ids: ImageIds,
   mode: z.enum(['add', 'remove', 'set']),
@@ -532,6 +534,7 @@ export const ListImagesInput = z.object({
   tagsNone: tagList.optional(),
   favorite: qBool.optional(),
   original: qBool.optional(),
+  ai: qBool.optional(),
   kind: qKinds.optional(),
   animated: qBool.optional(),
   rated: qBool.optional(),
@@ -769,7 +772,7 @@ export const InstalledJobKindSchema = z.object({
 export const InstalledSettingSchema = z.object({
   id: z.string().regex(LOCAL_ID),
   label: z.string().trim().min(1).max(40),
-  type: z.enum(['string', 'secret']).default('string'),
+  type: z.enum(['string', 'secret', 'boolean']).default('string'),
   hint: z.string().trim().max(200).optional(),
 });
 

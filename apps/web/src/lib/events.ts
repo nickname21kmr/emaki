@@ -121,6 +121,7 @@ export const REFRESH: Record<DomainChange, readonly string[]> = {
   'evidence.changed': [...IMAGE_VIEWS, 'tags', 'custom-character-matches'],
   'curation.charactersChanged': IMAGE_VIEWS,
   'curation.originalChanged': IMAGE_VIEWS,
+  'curation.aiChanged': IMAGE_VIEWS,
   'curation.shelvedChanged': IMAGE_VIEWS,
   'curation.ratingChanged': IMAGE_VIEWS,
   'curation.favoriteChanged': IMAGE_VIEWS,
@@ -140,7 +141,8 @@ export const REFRESH: Record<DomainChange, readonly string[]> = {
   'library.opened': [...WITH_FILES, 'exclusions', 'tags', 'custom-character-matches'],
   // 插件（docs/plugins.md）：侧栏、停用的页面、覆盖的值；默认排序变了，没给排序的图片列表也要重拉。
   // 改内部的插件加上、撤掉补丁也推这一条（第 7 节）：「一个作品算一张」这类改的是角色、作品、画师的张数，这几样也重拉
-  'plugins.changed': ['plugins', 'images', 'characters', 'character', 'works', 'work', 'artists', 'summary', 'stats'],
+  // 「AI 图」插件启用、停用、改开关：未识别的分组、看图器里的 AI 标记、首页统计条跟着变
+  'plugins.changed': ['plugins', 'images', 'image', 'unrecognized', 'characters', 'character', 'works', 'work', 'artists', 'summary', 'stats'],
 };
 
 /** 命令本身没声明变化（画师的合并关系、标记看过、启动任务……）时按命令刷新；不在这里的就什么也不刷 */

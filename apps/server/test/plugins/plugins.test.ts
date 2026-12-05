@@ -38,9 +38,10 @@ const navIds = (s: PluginsState) => ({
 const defaultSort = () => ds.plugins.overrideValue('images.defaultSort');
 
 describe('内置插件', () => {
-  it('默认全部启用；侧栏和原来一样，「插件」页默认不在侧栏', async () => {
+  it('默认全部启用（「AI 图」默认停用）；侧栏和原来一样，「插件」页默认不在侧栏', async () => {
     const s = await state();
-    expect(s.plugins.filter((p) => p.source === 'builtin').every((p) => p.enabled)).toBe(true);
+    expect(s.plugins.filter((p) => p.source === 'builtin' && p.id !== 'core.ai').every((p) => p.enabled)).toBe(true);
+    expect(s.plugins.find((p) => p.id === 'core.ai')!.enabled).toBe(false);
     expect(navIds(s)).toEqual({
       main: ['home', 'gallery', 'characters', 'original', 'collections', 'annex'],
       triage: ['unrecognized', 'duplicates', 'excluded'],
@@ -199,7 +200,8 @@ describe('安全模式', () => {
     await run('plugins.setNav', { sections: { main: ['gallery', 'home'], triage: [], footer: [] } });
     const s = await state(true);
     expect(s.safeMode).toBe(true);
-    expect(s.plugins.every((p) => p.source === 'builtin' && p.enabled && p.displayName === null)).toBe(true);
+    // 按原样：内置的都按默认（「AI 图」默认停用）
+    expect(s.plugins.every((p) => p.source === 'builtin' && p.enabled === (p.id !== 'core.ai') && p.displayName === null)).toBe(true);
     expect(s.overrides['images.defaultSort'].value).toBe('addedAt');
     expect(navIds(s).main).toEqual(['home', 'gallery', 'characters', 'original', 'collections', 'annex']);
     // 不带 ?safe 的照旧

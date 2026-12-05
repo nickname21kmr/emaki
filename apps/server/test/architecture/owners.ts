@@ -23,7 +23,8 @@ export type ModuleId =
   | 'access'
   | 'upload'
   | 'pose'
-  | 'plugins';
+  | 'plugins'
+  | 'ai';
 
 /** 模块的中文名和目录（相对 apps/server/src，以 / 结尾） */
 export const MODULES: Record<ModuleId, { name: string; dir: string }> = {
@@ -48,6 +49,8 @@ export const MODULES: Record<ModuleId, { name: string; dir: string }> = {
   pose: { name: '姿势', dir: 'domain/pose/' },
   // 插件（docs/plugins.md，迁移 052）：启用状态、改的名字、我的插件的清单、各贡献点的状态
   plugins: { name: '插件', dir: 'domain/plugins/' },
+  // 「AI 图」插件（内置，docs/plugins.md 12.13，迁移 063）：Pixiv 投稿的 AI 标注、手动改的 AI 标记
+  ai: { name: 'AI 图', dir: 'domain/ai/' },
 };
 
 /** 表（images 是 images#<列组>）→ 主人 */
@@ -134,6 +137,9 @@ export const TABLE_OWNERS: Record<string, ModuleId> = {
   image_posewear_members: 'pose',
   // 每张图按哪一版姿势库、哪份骨架和标签匹配过（迁移 050，Emaki 自己匹配）
   posewear_match_state: 'pose',
+  // 「AI 图」插件（迁移 063）
+  pixiv_ai_posts: 'ai',
+  image_ai_marks: 'ai',
   // 插件（迁移 052）
   plugin_state: 'plugins',
   user_plugins: 'plugins',

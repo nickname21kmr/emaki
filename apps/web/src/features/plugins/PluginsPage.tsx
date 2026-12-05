@@ -24,7 +24,7 @@ import { useMutate } from '@/lib/queries';
 import { useDragSort } from '@/lib/useDragSort';
 import { toast } from 'sonner';
 import { ConfirmPackage, GrantSheet, InstallDialog } from './InstallDialogs';
-import { NewOverrideDialog, RemoveDialog, RenameDialog } from './PluginDialogs';
+import { NewOverrideDialog, RemoveDialog, RenameDialog, useEnableToggle } from './PluginDialogs';
 import { UpdateCheck, useCheckUpdate } from './UpdateCheck';
 import { Slot } from '@/blocks/Slot';
 
@@ -314,6 +314,7 @@ export function useEnablePlugin() {
 function PluginRow({ plugin: p, can }: { plugin: PluginInfo; can: boolean }) {
   const navigate = useNavigate();
   const enable = useEnablePlugin();
+  const { toggle, dialog: enableDialog } = useEnableToggle(p, enable);
   const [dialog, setDialog] = useState<'rename' | 'remove' | null>(null);
   const label = pluginLabel(p);
   const update = useCheckUpdate(p);
@@ -347,10 +348,11 @@ function PluginRow({ plugin: p, can }: { plugin: PluginInfo; can: boolean }) {
         <Switch
           checked={p.enabled}
           disabled={!can || enable.isPending || (!p.enabled && p.problems.length > 0)}
-          onCheckedChange={(v) => enable.mutate({ id: p.id, enabled: v })}
+          onCheckedChange={toggle}
           label={`${p.enabled ? '停用' : '启用'}「${label}」`}
         />
       )}
+      {enableDialog}
       {can && (
         <Menu
           width={180}

@@ -5,7 +5,7 @@
  * - 凭证：插件的服务端自己存的（emaki.secrets，比如登录以后拿到的令牌），和 secret 类型的设置在同一张表、同一种保护。
  * 只有插件的服务端读得到，视图读不到（视图的存储是 plugin_storage）。插件自己的运行状态，不进撤销栈；卸载时一起删（Plugins.remove）。
  */
-import type { PluginSettingValue, SettingContribution } from '@emaki/shared';
+import { SETTING_ON, type PluginSettingValue, type SettingContribution } from '@emaki/shared';
 import type { SqliteContext } from '../../datasource/sqlite/context.ts';
 import { iso } from '../../datasource/sqlite/sql.ts';
 import { BadRequestError } from '../../http/errors.ts';
@@ -66,6 +66,8 @@ export class PluginSettings {
     for (const [key, raw] of Object.entries(values)) {
       const s = declared.find((d) => d.id === key);
       if (!s) throw new BadRequestError(`这个插件没有设置「${key}」`);
+      // 开关：开着存 '1'，关掉就是没有值
+      if (s.type === 'boolean' && raw !== null && raw !== '' && raw !== SETTING_ON) throw new BadRequestError(`「${s.label}」是开关，值只能是 ${SETTING_ON} 或空`);
       const value = raw === null || raw.trim() === '' ? null : s.type === 'secret' ? raw.trim() : raw;
       this.put(plugin, key, value, s.type === 'secret');
       n += 1;

@@ -201,11 +201,14 @@ export interface JobKindContribution {
   label: string;
 }
 
-/** setting@1：插件自己的设置，宿主在插件详情里统一画（E5）。secret 是登录凭证这类：只有插件的服务端读得到，视图读不到 */
+/**
+ * setting@1：插件自己的设置，宿主在插件详情里统一画（E5）。secret 是登录凭证这类：只有插件的服务端读得到，视图读不到；
+ * boolean 是开关（画成开关，改了马上存：开是 '1'，关是没有值）
+ */
 export interface SettingContribution {
   id: string;
   label: string;
-  type: 'string' | 'secret';
+  type: 'string' | 'secret' | 'boolean';
   hint?: string;
 }
 
@@ -421,6 +424,10 @@ export const BUILTIN_DEFAULT_SORT: ListSort = OVERRIDES['images.defaultSort'].de
 export interface BuiltinPlugin extends PluginManifest {
   /** 必需的（设置、「插件」页）：不能停用 */
   required?: boolean;
+  /** 默认停用（没动过开关时按停用算，安全模式下也是停用）：「AI 图」这类不是人人都要的功能 */
+  defaultEnabled?: false;
+  /** 启用前要先告诉你的话（会联网、要在后台跑多久这类）：启用时先弹出来，确认了才启用 */
+  enableNotice?: string;
 }
 
 const nav = (
@@ -438,7 +445,21 @@ const builtin = (
   description: string,
   contributes: Contributes,
   required = false,
-): BuiltinPlugin => ({ id: `core.${id}`, name, version: '1', description, contributes, ...(required && { required }) });
+  extra: Pick<BuiltinPlugin, 'defaultEnabled' | 'enableNotice'> = {},
+): BuiltinPlugin => ({ id: `core.${id}`, name, version: '1', description, contributes, ...(required && { required }), ...extra });
+
+/** 内置插件默认启用没有（没动过开关时） */
+export const builtinDefaultEnabled = (m: PluginManifest): boolean => (m as BuiltinPlugin).defaultEnabled !== false;
+
+/**
+ * 「AI 图」插件（内置，默认停用，docs/plugins.md 12.13）：标出 AI 生成的图。和「原创」平级但互相独立，不影响认角色。
+ * 依据：Pixiv 官方的 AI 标注（投稿的 aiType，2022 年 10 月起），更早的、已删的投稿看标签；你手动改的优先，之后不再被自动覆盖。
+ */
+export const AI_PLUGIN_ID = 'core.ai';
+/** 「AI 图」插件的两个开关（setting@1 的 id）：今日一枚不抽 AI 图、首页统计条和喜好报告不算 AI 图 */
+export const AI_SETTINGS = { excludeDaily: 'excludeDaily', excludeStats: 'excludeStats' } as const;
+/** 开关类设置开着的值 */
+export const SETTING_ON = '1';
 
 /**
  * 内置插件，按这个顺序排侧栏的默认顺序（同一段里）。每个登记它拥有的页面、导航项和放在别的页面里的区块：
@@ -503,6 +524,30 @@ export const BUILTIN_PLUGINS: readonly BuiltinPlugin[] = [
     },
     true,
   ),
+  builtin(
+    'ai',
+    'AI 图',
+    '标出 AI 生成的图：Pixiv 官方的 AI 标注、更早的投稿看标签，也能手动标。未识别里单独一组，图库里能筛，看图器里写明依据；不影响认角色',
+    {
+      'job.kind@1': [{ kind: 'ai-check', label: '查 AI 标注' }],
+      'lightbox.panel@1': [{ id: 'lightbox.ai' }],
+      'setting@1': [
+        { id: AI_SETTINGS.excludeDaily, label: '今日一枚不抽 AI 图', type: 'boolean' },
+        {
+          id: AI_SETTINGS.excludeStats,
+          label: '统计不算 AI 图',
+          type: 'boolean',
+          hint: '首页统计条的插画张数和喜好报告不算 AI 图；角色、作品的张数照常',
+        },
+      ],
+    },
+    false,
+    {
+      defaultEnabled: false,
+      enableNotice:
+        '启用以后会在后台把图库里 Pixiv 图的投稿信息重新取一遍，看 Pixiv 有没有标成 AI（匿名，不用登录，一秒一个，最近入库的先查；几千个投稿要两三个小时）。之后新下载的图随时补上。已经删掉的投稿只能看以前存下的标签。不是 Pixiv 的图可以在看图器里手动标。',
+    },
+  ),
 ];
 
 // ---------------------------------------------------------------- GET /api/plugins
@@ -560,6 +605,8 @@ export interface PluginInfo {
   settings?: PluginSettingValue[];
   /** 改内部的插件（patch@1）：改的每个点现在怎么样 */
   patches?: PatchInfo[];
+  /** 启用前要先告诉你的话（内置插件 BuiltinPlugin.enableNotice） */
+  enableNotice?: string;
 }
 
 /**
@@ -765,6 +812,7 @@ export function resolvePlugins(input: {
     contributes: p.manifest.contributes,
     conflicts: conflictsOf(p.manifest.id),
     problems: p.problems ?? [],
+    ...((p.manifest as BuiltinPlugin).enableNotice && { enableNotice: (p.manifest as BuiltinPlugin).enableNotice }),
     ...p.extra,
   }));
   const off = recs.filter((p) => !p.enabled);
@@ -828,7 +876,14 @@ function resolveOverrides(enabled: readonly PluginRecord[], choices: Readonly<Re
 /** 什么都没改过（或者安全模式）时的结果：内置插件全部启用、按原样 */
 export function builtinPluginsState(safeMode = false): PluginsState {
   return resolvePlugins({
-    plugins: BUILTIN_PLUGINS.map((m) => ({ manifest: m, source: 'builtin', required: !!m.required, enabled: true, displayName: null, enabledAt: null })),
+    plugins: BUILTIN_PLUGINS.map((m) => ({
+      manifest: m,
+      source: 'builtin',
+      required: !!m.required,
+      enabled: builtinDefaultEnabled(m),
+      displayName: null,
+      enabledAt: null,
+    })),
     nav: { sections: {}, visible: {} },
     overrideChoices: {},
     safeMode,

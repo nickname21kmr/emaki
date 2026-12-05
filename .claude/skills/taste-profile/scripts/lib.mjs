@@ -71,17 +71,35 @@ export const halfYear = (t) => {
 
 // ---------------------------------------------------------------- 图
 /**
+ * Emaki 的「AI 图」插件（内置，docs/plugins.md 12.13）开着、而且打开了「统计不算 AI 图」：AI 图不参与统计。
+ * 快照是旧库（没有这几张表）时当没开
+ */
+export function aiExcluded(db) {
+  try {
+    const on = db.prepare("SELECT enabled FROM plugin_state WHERE id = 'core.ai'").get()?.enabled === 1;
+    const v = db.prepare("SELECT value FROM plugin_settings WHERE plugin_id = 'core.ai' AND key = 'excludeStats'").get()?.value;
+    return on && v === '1' && !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'image_ai_marks'").get();
+  } catch {
+    return false;
+  }
+}
+/** 是 AI 图（和 Emaki 的 readmodel/terms.ts 的 IS_AI 同一口径：手动改的优先，其次 Pixiv 投稿的结论） */
+const IS_AI = `COALESCE((SELECT m.ai FROM image_ai_marks m WHERE m.image_id = i.id),
+  (SELECT p.ai FROM pixiv_ai_posts p WHERE i.source_site = 'pixiv' AND p.post_id = i.source_post_id), 0) = 1`;
+
+/**
  * 图库里计入的插画。period：按半年；修改时间早于 --since（默认 2018）或者文件夹被标为「时间不可信」的，归到「更早」。
  * 有的备份复制时把修改时间改成了复制那天：那种文件夹用 --undated-roots 1,3 指定，整体算「更早」。
  */
 export function loadIllustrations(db, { undatedRoots = [], since = 2018 } = {}) {
+  const noAi = aiExcluded(db);
   const rows = db
     .prepare(
       `SELECT i.id, i.root_id, i.file_name, i.modified_at, i.rating, COALESCE(i.tagger_model, '') AS model, i.tagged_at,
         i.width, i.height, i.added_at
        FROM images i JOIN library_roots r ON r.id = i.root_id
        WHERE r.enabled = 1 AND r.removed_at IS NULL AND i.missing = 0 AND i.trashed_at IS NULL AND i.excluded_by IS NULL
-         AND i.content_kind = 'illustration'`,
+         AND i.content_kind = 'illustration'${noAi ? ` AND NOT ${IS_AI}` : ''}`,
     )
     .all();
   for (const r of rows) {

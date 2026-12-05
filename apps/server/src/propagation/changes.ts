@@ -65,6 +65,8 @@ export type Change =
    * reevaluateAuto 订阅「原创变化」时不订阅到自己的输出（反应之间不能有环）；关心原创的反应两个都订阅
    */
   | ImageChange<'curation.autoOriginalChanged'>
+  /** 这些图算不算 AI 图变了（「AI 图」插件：手动改的、查到 Pixiv 的 AI 标注，domain/ai/） */
+  | ImageChange<'curation.aiChanged'>
   /** 请求按当前规则重新评估这些图的自动决定（「按当前阈值补采纳」命令） */
   | ImageChange<'curation.autoRequested'>
   | ImageChange<'curation.shelvedChanged'>
@@ -113,6 +115,7 @@ const IMAGE_SCOPED = new Set<ChangeType>([
   'curation.charactersChanged',
   'curation.originalChanged',
   'curation.autoOriginalChanged',
+  'curation.aiChanged',
   'curation.autoRequested',
   'curation.shelvedChanged',
   'curation.ratingChanged',
@@ -164,6 +167,7 @@ export const PUBLIC_CHANGE: Record<ChangeType, DomainChange | null> = {
   'curation.originalChanged': 'curation.originalChanged',
   // 自动标原创对外就是原创变了；补采纳的「请求重新评估」是内部的，评估的结果会以角色变化出现
   'curation.autoOriginalChanged': 'curation.originalChanged',
+  'curation.aiChanged': 'curation.aiChanged',
   'curation.autoRequested': null,
   'curation.shelvedChanged': 'curation.shelvedChanged',
   'curation.ratingChanged': 'curation.ratingChanged',

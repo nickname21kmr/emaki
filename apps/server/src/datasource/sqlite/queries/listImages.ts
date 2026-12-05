@@ -11,7 +11,7 @@ import { tagsOfArtist } from '../artists.ts';
 import type { Db } from '../../../db/connection.ts';
 import { hydrateImages, IMAGE_COLS, type ImageRow } from '../hydrate.ts';
 import { THEME_FILTERS } from '../../../services/classify/theme.ts';
-import { ANIMATED_SQL, ART_KINDS_SQL, HAS_CHARACTER, IMAGE_IN_WORK, LIVE_IMAGES, UNRECOGNIZED } from '../../../readmodel/terms.ts';
+import { ANIMATED_SQL, ART_KINDS_SQL, HAS_CHARACTER, IMAGE_IN_WORK, IS_AI, LIVE_IMAGES, UNRECOGNIZED } from '../../../readmodel/terms.ts';
 import { decodeCursor, encodeCursor, parseId } from '../sql.ts';
 
 const EMPTY_PAGE: Page<ImageItem> = { items: [], nextCursor: null, total: 0 };
@@ -155,6 +155,8 @@ export function listImages(db: Db, q: ListImagesQuery, counts?: CountCache): Pag
     p.fav = q.favorite ? 1 : 0;
   }
   if (q.original !== undefined) both(q.original ? 'i.original_at IS NOT NULL' : 'i.original_at IS NULL');
+  // AI 图（「AI 图」插件；插件停用时调用方去掉这个参数）
+  if (q.ai !== undefined) both(q.ai ? IS_AI('i') : `NOT ${IS_AI('i')}`);
   if (q.artist) {
     // 同一个人的不同标签（旧名、社团名）一起算
     p.artists = JSON.stringify(tagsOfArtist(db, q.artist));

@@ -9,7 +9,8 @@ import type { LibraryCounts } from '../datasource/sqlite/library.ts';
 
 const ratio = (n: number, d: number): number | null => (d > 0 ? Math.min(1, Math.max(0, n / d)) : null);
 
-export function summarize({ stats: s, artScope }: LibraryCounts): LibrarySummary {
+/** ai：插画里的 AI 图（「AI 图」插件启用时调用方数好，停用时 0） */
+export function summarize({ stats: s, artScope }: LibraryCounts, ai = 0): LibrarySummary {
   const illustrations = s.kindCounts.illustration;
   // 等你确认 = 「插画 · 漫画」队列 − 待识别（待识别是队列的子集）
   const review = s.unrecognizedCount - s.untaggedCount;
@@ -23,6 +24,7 @@ export function summarize({ stats: s, artScope }: LibraryCounts): LibrarySummary
       byKind: s.kindCounts,
       animated: s.animatedCount,
       original: s.originalCount,
+      ai,
       bytes: s.totalBytes,
       averageBytes: s.imageCount > 0 ? s.totalBytes / s.imageCount : null,
     },

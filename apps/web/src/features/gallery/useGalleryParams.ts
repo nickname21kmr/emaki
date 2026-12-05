@@ -14,7 +14,7 @@ import {
 import { useCallback, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router';
 import { themeQuery } from '@/lib/customTheme';
-import { useOverride } from '@/lib/plugins';
+import { useAiPlugin, useOverride } from '@/lib/plugins';
 import { useCustomThemes } from '@/lib/queries';
 import { usePrefs } from '@/lib/stores';
 import { withParam } from '@/lib/urlPrefs';
@@ -50,6 +50,8 @@ export interface GalleryFilters {
   /** 自定义画面的 id（?custom=）；和 theme 互斥 */
   custom: string | undefined;
   favorite: boolean;
+  /** AI 图（?ai=1 只看、?ai=0 不看）：「AI 图」插件启用时才生效（docs/plugins.md 12.13） */
+  ai: boolean | undefined;
   /** 画师（Danbooru 标签，?artist=），从合集页的「画师」点进来 */
   artist: string | undefined;
   /** 姿势类别（?poseClass=full_01）：姿势检索打开时才生效 */
@@ -117,6 +119,7 @@ export function parseGalleryParams(
     theme: (BROWSE_THEMES as readonly string[]).includes(params.get('theme') ?? '') ? (params.get('theme') as BrowseTheme) : undefined,
     custom: params.get('custom') || undefined,
     favorite: params.get('fav') === '1',
+    ai: params.get('ai') === '1' ? true : params.get('ai') === '0' ? false : undefined,
     artist: params.get('artist') || undefined,
     poseClass,
     poseLike: (poseClass && params.get('poseLike')) || undefined,
@@ -167,6 +170,7 @@ export function applyGalleryPatch(
   set('theme', merged.theme);
   set('custom', merged.custom);
   set('fav', merged.favorite ? '1' : undefined);
+  set('ai', merged.ai === undefined ? undefined : merged.ai ? '1' : '0');
   set('artist', merged.artist);
   set('poseClass', merged.poseClass);
   set('poseLike', merged.poseLike);
@@ -192,6 +196,11 @@ export function gatePose(f: GalleryFilters, poseOn: boolean, classesOn = true): 
   return { ...f, poseClass: undefined, poseLike: undefined, poseOrder: f.poseOrder && !!f.pwPose };
 }
 
+/** 「AI 图」插件停用时 URL 里的 ai 当没写（留着，启用后还能用） */
+export function gateAi(f: GalleryFilters, aiOn: boolean): GalleryFilters {
+  return aiOn || f.ai === undefined ? f : { ...f, ai: undefined };
+}
+
 /** ownsKind：类型由这一页决定（图库）。别册页的类型来自路由，不把图库的类型偏好补进 URL */
 export function useGalleryParams({ ownsKind = true }: { ownsKind?: boolean } = {}) {
   const [params, setParams] = useSearchParams();
@@ -204,9 +213,10 @@ export function useGalleryParams({ ownsKind = true }: { ownsKind?: boolean } = {
   // 只看可靠的（本机偏好，按姿势找图时才发）
   const poseReliable = usePrefs((s) => s.poseReliableOnly);
   const defaultSort = useOverride('images.defaultSort');
+  const aiOn = useAiPlugin().on;
   const filters = useMemo(
-    () => gatePose(parseGalleryParams(params, kindPref, defaultSort), poseOn, classesOn),
-    [params, kindPref, defaultSort, poseOn, classesOn],
+    () => gateAi(gatePose(parseGalleryParams(params, kindPref, defaultSort), poseOn, classesOn), aiOn),
+    [params, kindPref, defaultSort, poseOn, classesOn, aiOn],
   );
 
   const update = useCallback(
@@ -241,6 +251,7 @@ export function useGalleryParams({ ownsKind = true }: { ownsKind?: boolean } = {
       ...customTags,
       tagsAll: mergeTags(customTags.tagsAll, filters.tags),
       favorite: filters.favorite || undefined,
+      ai: filters.ai,
       artist: filters.artist,
       poseClass: filters.poseClass,
       posewearPose: filters.pwPose,
@@ -261,6 +272,7 @@ export function useGalleryParams({ ownsKind = true }: { ownsKind?: boolean } = {
     filters.theme ||
     customTheme ||
     filters.favorite ||
+    filters.ai !== undefined ||
     filters.artist ||
     filters.poseClass ||
     filters.pwPose
@@ -277,6 +289,7 @@ export function useGalleryParams({ ownsKind = true }: { ownsKind?: boolean } = {
         theme: undefined,
         custom: undefined,
         favorite: false,
+        ai: undefined,
         artist: undefined,
         poseClass: undefined,
         poseLike: undefined,

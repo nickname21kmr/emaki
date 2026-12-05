@@ -13,6 +13,7 @@ import {
   LinkInput,
   PromoteInput,
   ReplaceCharactersInput,
+  SetAiInput,
   SetArtistsInput,
   SetFavoriteInput,
   SetKindInput,
@@ -28,6 +29,7 @@ import { ensureOriginalWork } from '../domain/catalog/original.ts';
 import { resetArtists, setManualArtists } from '../domain/curation/artists.ts';
 import { link, linkEach, replaceCharacters, unlinkByUser, type LinkItem } from '../domain/curation/links.ts';
 import { setFavorite, setOriginal, setRating, setShelved } from '../domain/curation/marks.ts';
+import { setManualAi } from '../domain/ai/marks.ts';
 import { manual } from '../domain/curation/provenance.ts';
 import { countLinks, evaluateAuto, promotionScope } from '../domain/curation/reevaluate.ts';
 import { createExclusionInTx, restoreImagesInTx } from '../domain/visibility/exclusions.ts';
@@ -221,6 +223,25 @@ export const curationCommands = [
       setOriginal(e.ctx, u, ids, input.value ? at : null);
       const n = ids.length;
       return { message: input.value ? `已把 ${n} 张图归为原创，不再出现在未识别` : `已把 ${n} 张图移出原创` };
+    },
+  }),
+  defineCommand({
+    name: 'curation.setAi',
+    summary: '「AI 图」插件：标成 AI（true）/ 不是 AI（false）/ 恢复自动判断（auto）。手动改的之后 Pixiv 的 AI 标注不再改它；不影响认角色',
+    input: SetAiInput,
+    scope: 'curate',
+    undoable: true,
+    idempotent: true,
+    images: byIds,
+    tx(e, input, u) {
+      // 插件停用时界面上没有 AI 标记：标了也看不到，直接说明（AI 助手也走这里）
+      if (!e.aiOn()) throw new ConflictError('「AI 图」插件没有启用：到「插件」页启用以后才能标');
+      const ids = e.requireVisibleImages(unique(input.ids));
+      setManualAi(e.ctx, u, ids, input.value === 'auto' ? null : input.value, now(e));
+      const n = ids.length;
+      return {
+        message: input.value === 'auto' ? `${n} 张图恢复自动判断是不是 AI 图` : input.value ? `已把 ${n} 张图标成 AI 图` : `已标明 ${n} 张图不是 AI 图`,
+      };
     },
   }),
   defineCommand({
