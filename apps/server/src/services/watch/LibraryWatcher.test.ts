@@ -171,4 +171,22 @@ describe('LibraryWatcher：只改属性不扫描', () => {
     await writeFile(path.join(root, 'a.png'), 'changed');
     await waitFor(() => scans > 0);
   });
+
+  it('入库命令放进来、已经登记过的新文件（插件下载、手机上传）→ 不再扫一遍', async () => {
+    const file = path.join(root, 'b.png');
+    await writeFile(file, 'new');
+    const st = await stat(file);
+    // 入库命令写完文件就登记（domain/library/import.ts 记的修改时间也是 isoFromMs）
+    known.set('b.png', { bytes: st.size, modified_at: isoFromMs(st.mtimeMs) });
+    await new Promise((r) => setTimeout(r, 600));
+    expect(scans).toBe(0);
+  });
+
+  it('库里没有的新文件、删掉的文件 → 照常扫', async () => {
+    await writeFile(path.join(root, 'c.png'), 'new');
+    await waitFor(() => scans > 0);
+    scans = 0;
+    rmSync(path.join(root, 'a.png'));
+    await waitFor(() => scans > 0);
+  });
 });

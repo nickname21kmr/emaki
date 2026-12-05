@@ -13,6 +13,7 @@ import { analyze, recordCameras } from '../../domain/analysis/analyze.ts';
 import { collectingTx } from '../../domain/tx.ts';
 import { readCameraFromExif, readJpegExifHead } from '../image/exif.ts';
 import type { TagStage } from '../pipeline.ts';
+import { VramBusyError } from '../inference/residency.ts';
 import { acquireTagger, releaseTagger, shutdownTagger, type TaggerLike, type TaggerStartOptions } from './client.ts';
 import { ARTIST_THRESHOLD } from './artists.ts';
 import { ensureModelFiles, isModelReady } from './download.ts';
@@ -136,7 +137,7 @@ export function createTagJobRunner(deps: TagJobDeps): TagRunner {
     const t = deps.getTaggerSettings();
     const passes = planPasses(t);
     const counts = passes.map((p) => (db.prepare(count(p.where)).get(passParams(t, p)) as { n: number }).n);
-    const grand = counts.reduce((a, b) => a + b, 0);
+    let grand = counts.reduce((a, b) => a + b, 0);
     const nowIso = () => new Date(deps.now?.() ?? Date.now()).toISOString();
     let doneAll = 0;
     const summaries: string[] = [];
@@ -157,8 +158,8 @@ export function createTagJobRunner(deps: TagJobDeps): TagRunner {
       try {
         r = await runPass(passes[k]!, counts[k]!, legacy);
       } catch (err) {
-        // 旧图模型下载不了、起不来：跳过旧图这一轮，主模型那一轮照常跑
-        if (!legacy || ctx.signal.aborted) throw err;
+        // 旧图模型下载不了、起不来：跳过旧图这一轮，主模型那一轮照常跑。显存不够不算起不来：整个任务过一会儿再试
+        if (!legacy || ctx.signal.aborted || err instanceof VramBusyError) throw err;
         const left = Math.max(0, counts[k]! - passAdvanced);
         log(`旧图模型那一轮出错，跳过：${(err as Error).message}`);
         summaries.push(`旧图模型用不了，跳过 ${left} 张旧图（${(err as Error).message}）`);
@@ -244,6 +245,15 @@ export function createTagJobRunner(deps: TagJobDeps): TagRunner {
       return { message: '识别角色：已取消', yielded: false };
     }
     describe(first);
+    // 加载模型的这几秒里又入库了图（一张一张下图时，第一张入库就开始识别）：游标从最新的往前走，这些图这一轮也会识别，
+    // 总数跟着加上，免得进度超过 100%（2026-12-06 侧栏显示过 2200%：开始时 1 张，加载完已经 62 张）
+    const fresh = (db.prepare(count(pass.where)).get(params) as { n: number }).n;
+    if (fresh > total) {
+      grand += fresh - total;
+      counts[passes.indexOf(pass)] = fresh;
+      total = fresh;
+      ctx.setTotal(grand);
+    }
     const tagger = new ResilientTagger(first, opts, factory, { onSwitch: describe, log, signal: ctx.signal });
     // 还没回来的请求数：取消时不为 0，子进程可能卡在 DML 里，不能留给下一次识别（不能看 queue，取消后它很快就空了）
     let unsettled = 0;

@@ -204,4 +204,4 @@ npm test
 node scripts/pack-portable.mjs   # 打免安装版 zip（只能在 Windows x64 上打）
 ```
 
-前端是 React + Vite + Tailwind，后端是 Node.js + Fastify + SQLite，识别用 onnxruntime-node。架构和各页面的设计说明在 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 和 [docs/FRONTEND.md](docs/FRONTEND.md)，开发任务清单在 [docs/TASKS.md](docs/TASKS.md)。
+前端是 React + Vite + Tailwind，后端是 Node.js + Fastify + SQLite，识别用 onnxruntime-node。架构和各页面的设计说明在 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 和 [docs/FRONTEND.md](docs/FRONTEND.md)，开发任务清单在 [docs/TASKS.md](docs/TASKS.md)。开发约定（先看哪里、怎么写、怎么提交）见 [CONTRIBUTING.md](CONTRIBUTING.md)。

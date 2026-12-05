@@ -5,7 +5,7 @@ import { Link, useLocation } from 'react-router';
 import { Badge, RollingNumber, Sheet } from '@/components/ui';
 import { useCapabilities } from '@/lib/capabilities';
 import { cn } from '@/lib/cn';
-import { useRunningJobs } from '@/lib/events';
+import { useJobSlots } from '@/lib/events';
 import { useHealth, useSummary } from '@/lib/queries';
 import { useCanVisit, useShowsEntry } from '@/pages';
 import { usePlugins } from '@/lib/plugins';
@@ -83,7 +83,7 @@ function MoreSheet({
   items: NavItem[];
   current: string | null;
 }) {
-  const jobs = useRunningJobs();
+  const jobs = useJobSlots();
   const demo = useHealth().data?.dataSource === 'demo';
   const canVisit = useCanVisit();
   return (
@@ -120,11 +120,11 @@ function MoreSheet({
       </div>
       {(jobs.length > 0 || demo) && (
         <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-line pt-4">
-          {jobs.slice(0, 3).map((job) => (
-            <div key={job.id} className="flex items-center gap-1" onClick={() => onOpenChange(false)}>
+          {jobs.slice(0, 3).map(({ key, job, progress }) => (
+            <div key={key} className="flex items-center gap-1" onClick={() => onOpenChange(false)}>
               <JobRing
                 kind={job.kind}
-                progress={job.total ? job.progress / job.total : null}
+                progress={progress}
                 label={job.message}
                 to={canVisit('/settings#jobs') ? '/settings#jobs' : null}
               />

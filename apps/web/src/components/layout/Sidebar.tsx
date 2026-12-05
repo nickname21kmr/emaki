@@ -28,7 +28,7 @@ import type { ReactNode } from 'react';
 import { Link, matchPath, NavLink, useLocation, useNavigate } from 'react-router';
 import { useCapabilities } from '@/lib/capabilities';
 import { cn } from '@/lib/cn';
-import { useLiveJobs, useRunningJobs } from '@/lib/events';
+import { useJobSlots, useLiveJobs } from '@/lib/events';
 import { formatCompact, formatCount } from '@/lib/format';
 import { useHealth, useSummary } from '@/lib/queries';
 import { Slot } from '@/blocks/Slot';
@@ -181,7 +181,7 @@ export const moreAlert = (more: NavItem[]): boolean =>
  */
 export function Sidebar() {
   const { data: s } = useSummary();
-  const jobs = useRunningJobs();
+  const jobs = useJobSlots();
   const demo = useHealth().data?.dataSource === 'demo';
   const { ready, can } = useCapabilities();
   const plugins = usePlugins();
@@ -250,11 +250,11 @@ export function Sidebar() {
           </Tooltip>
         )}
 
-        {jobs.slice(0, 2).map((job) => (
+        {jobs.slice(0, 2).map(({ key, job, progress }) => (
           <JobRing
-            key={job.id}
+            key={key}
             kind={job.kind}
-            progress={job.total ? job.progress / job.total : null}
+            progress={progress}
             label={job.message}
             to={canVisit('/settings#jobs') ? '/settings#jobs' : null}
           />

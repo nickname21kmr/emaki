@@ -6,6 +6,7 @@
 import { JOB_KINDS, JOB_LABEL, type JobKind, type PausableJobKind } from '@emaki/shared';
 import type { JobContext, JobQueue, JobRunner } from '../core/jobs.ts';
 import { NotImplementedError } from '../http/errors.ts';
+import { VramBusyError } from './inference/residency.ts';
 import type { ThumbnailService } from './image/ThumbnailService.ts';
 import { formatScanSummary, type Scanner, type ScanSummary } from './scan/Scanner.ts';
 import type { ScanRequests } from './scan/ScanRequests.ts';
@@ -39,6 +40,11 @@ export interface PoseStage {
   enabled(): boolean;
   isReady(): boolean;
   pendingCount(): number;
+  /**
+   * 自动排之前先等多少毫秒（0 = 现在就排）：显卡上放不下姿势模型、识别模型又还在空闲倒计时时，等它关了再跑
+   * （services/pose/client.ts 的 poseWaitMs）。不给就不等
+   */
+  waitMs?(): number | Promise<number>;
   run: JobRunner;
 }
 /** 补充姿势标签（按姿势找图，实验）：用户点了才跑（requested），补完或取消时 done() 清掉；没补完就重启的接着补 */
@@ -94,6 +100,10 @@ export interface PipelineDeps {
    * 不给时只在内存里（单元测试）
    */
   pauses?: { get(kind: PausableKind): boolean; set(kind: PausableKind, paused: boolean): void };
+  /** 有新图以后等多久没有新图再查重（默认 DEDUPE_SETTLE_MS；测试里给 0） */
+  dedupeSettleMs?: number;
+  /** 显存不够没跑成的任务过多久再试（默认 VRAM_RETRY_MS） */
+  vramRetryMs?: number;
   /** T20：refreshTagCounts */
   afterTag?: () => void;
   /** 扫描完成（没被取消）后的钩子，例如 T08 重新同步监听 */
@@ -105,6 +115,16 @@ export type PausableKind = PausableJobKind;
 
 /** 延后的文件（2 秒内刚写入）过多久再扫 */
 const DEFERRED_RETRY_MS = 3000;
+/**
+ * 有新图进来以后，连续这么久没有新图再查重（查重每次都是全库重算，1～2 秒）：一张一张下载时不用每张都查一遍。
+ * 启动时补的、手动点的不等
+ */
+export const DEDUPE_SETTLE_MS = 30_000;
+/**
+ * 要用显卡的任务（识别、画师、姿势、补充姿势标签）显存不够、关掉空闲的别的模型也不够（别的程序占着，比如游戏）时，
+ * 这一轮不跑（不退回 CPU：游戏会卡），过这么久再试（services/inference/residency.ts）
+ */
+export const VRAM_RETRY_MS = 60_000;
 
 export type PipelineStages = Partial<
   Pick<PipelineDeps, 'tag' | 'danbooru' | 'dedupe' | 'artists' | 'pixiv' | 'ai' | 'pose' | 'poseTags' | 'poseMatch' | 'afterTag' | 'afterScan'>
@@ -126,6 +146,29 @@ export class Pipeline {
   private dedupeDone(seen: string | null): void {
     if (this.d.dedupeWork) this.d.dedupeWork.done(seen);
     else this.memoryDedupe = false;
+  }
+  /** 最近一次有新图（扫描到、入库放进来）的时间：查重等它安静 DEDUPE_SETTLE_MS 再跑 */
+  private lastNewImagesAt = 0;
+  private dedupeTimer: NodeJS.Timeout | null = null;
+  /** 有新图：标记要查重，记下时间 */
+  private noteNewImages(): void {
+    this.dedupeDirty = true;
+    this.lastNewImagesAt = Date.now();
+  }
+  /** 要查重时排上：最近有新图就等它安静下来（定时器到点再看一眼，期间又来了新图就接着等） */
+  private maybeDedupe(): void {
+    if (!this.dedupeDirty) return;
+    const wait = this.lastNewImagesAt + (this.d.dedupeSettleMs ?? DEDUPE_SETTLE_MS) - Date.now();
+    if (wait <= 0) {
+      this.d.jobs().enqueue('dedupe');
+      return;
+    }
+    if (this.dedupeTimer) clearTimeout(this.dedupeTimer);
+    this.dedupeTimer = setTimeout(() => {
+      this.dedupeTimer = null;
+      this.maybeDedupe();
+    }, wait);
+    this.dedupeTimer.unref?.();
   }
   private readonly memoryPauses = new Set<PausableKind>();
   private paused(kind: PausableKind): boolean {
@@ -214,8 +257,34 @@ export class Pipeline {
     async (ctx) => {
       const run = this.kinds.get(kind);
       if (!run) throw new Error(`没有登记的任务种类：${kind}`);
-      return run(ctx);
+      try {
+        return await run(ctx);
+      } catch (error) {
+        // 显存不够：不算出错，过一会儿再试
+        if (!(error instanceof VramBusyError) || ctx.signal.aborted) throw error;
+        this.retryAfterVram(kind);
+        return error.message;
+      }
     };
+
+  /** 等显存的重试（每种任务一个定时器） */
+  private readonly vramRetry = new Map<JobKind, NodeJS.Timeout>();
+  private retryAfterVram(kind: JobKind): void {
+    const retry: Partial<Record<JobKind, () => unknown>> = {
+      tag: () => this.requestTag(),
+      artists: () => this.requestArtists(),
+      pose: () => this.maybePose(),
+      'pose-tags': () => this.requestPoseTags(),
+    };
+    const again = retry[kind];
+    if (!again || this.vramRetry.has(kind)) return;
+    const t = setTimeout(() => {
+      this.vramRetry.delete(kind);
+      again();
+    }, this.d.vramRetryMs ?? VRAM_RETRY_MS);
+    t.unref?.();
+    this.vramRetry.set(kind, t);
+  }
 
   private registerBuiltinKinds(): void {
     this.registerKind('scan', async (ctx) => {
@@ -241,12 +310,12 @@ export class Pipeline {
       if (!ctx.signal.aborted && !ctx.yielded) {
         for (const hook of this.afterTagHooks) hook();
         if (this.d.danbooru?.shouldRunAfterTag()) this.d.jobs().enqueue('danbooru-sync');
-        if (this.dedupeDirty) this.d.jobs().enqueue('dedupe');
+        this.maybeDedupe();
         // 开着画师的：接着补（新图、WD 识别的旧图、重启前没补完的）；用户取消过就等他手动再点
         const a = this.d.artists;
         if (this.canAutoArtists()) this.d.jobs().enqueue('artists');
-        // 开着姿势检索的：新图接着提取姿势（显卡道里排在画师后面）
-        if (this.canAutoPose()) this.d.jobs().enqueue('pose');
+        // 开着姿势检索的：新图接着提取姿势（显卡道里排在画师后面；显卡放不下两个模型时等识别模型空下来）
+        this.maybePose();
         // 用户开始过「补充姿势标签」、还没补完（比如中途重启）：接着补
         if (this.canAutoPoseTags()) this.d.jobs().enqueue('pose-tags');
         // 标签换过的图重新匹配 PoseWear 姿势（提取过姿势的）
@@ -328,14 +397,18 @@ export class Pipeline {
       const p = this.d.poseTags;
       if (!p) throw new NotImplementedError('pose-tags', '补充姿势标签');
       if (!p.enabled()) return '补充姿势标签：姿势检索没有打开';
+      let vramBusy = false;
       try {
         const msg = await p.run(ctx);
         // 补了低分标签的图重新匹配 PoseWear 姿势
         if (!ctx.signal.aborted && !ctx.yielded) this.requestPoseMatch();
         return msg;
+      } catch (error) {
+        vramBusy = error instanceof VramBusyError;
+        throw error;
       } finally {
-        // 补完、用户取消、出错都清掉请求（进度按张记着，再点接着补）；让出的接着排，请求留着
-        if (!ctx.yielded) p.done();
+        // 补完、用户取消、出错都清掉请求（进度按张记着，再点接着补）；让出的、显存不够等着再试的接着排，请求留着
+        if (!ctx.yielded && !vramBusy) p.done();
       }
     });
     this.registerKind('pose-match', async (ctx) => {
@@ -359,7 +432,7 @@ export class Pipeline {
       t.unref();
     }
     const changed = s.added + s.updated + s.moved + s.restored > 0;
-    if (changed) this.dedupeDirty = true;
+    if (changed) this.noteNewImages();
     if (changed || this.d.pixelPendingCount() > 0) {
       // 识别在另一条道里和缩略图并行，扫描完就排上（它自己读原图，不依赖缩略图）
       this.maybeTag();
@@ -370,10 +443,13 @@ export class Pipeline {
     else this.afterThumbnail();
   }
 
-  /** 显式导入已经完成入库，接续像素处理和识别，不重复扫描。 */
+  /**
+   * 显式导入已经完成入库，接续像素处理、标记要查重，不重复扫描。
+   * 识别不在这里排：同一次提交里反应 queueTagging 已经排过了（它先跑，识别马上开始）；这里再要一次，
+   * 识别已经在跑，就会多排一轮什么都不识别的（2026-12-05 量过：3 天 107 次，每次约 1.2 秒）。缩略图做完 afterThumbnail 还会再看一眼
+   */
   afterImport(): void {
-    this.dedupeDirty = true;
-    this.requestTag();
+    this.noteNewImages();
     this.d.jobs().enqueue('thumbnail');
   }
 
@@ -398,8 +474,8 @@ export class Pipeline {
 
   private afterThumbnail() {
     // 模型还没下载时 isReady() 为 false：不会自动触发 1.26 GB 的下载，用户点「运行识别」才开始
-    // 查重只依赖缩略图阶段算好的 dHash，先跑（几秒），不用等识别跑完（CR-14）
-    if (this.dedupeDirty) this.d.jobs().enqueue('dedupe');
+    // 查重只依赖缩略图阶段算好的 dHash，先跑（几秒），不用等识别跑完（CR-14）；刚有新图时等安静下来（maybeDedupe）
+    this.maybeDedupe();
     this.maybeTag();
   }
 
@@ -411,7 +487,7 @@ export class Pipeline {
     else if (!tagNeeded && this.canAutoArtists()) this.d.jobs().enqueue('artists');
     if (!tagNeeded && !this.tagPaused) this.maybePixiv();
     if (!tagNeeded) this.maybeAi();
-    if (!tagNeeded && this.canAutoPose()) this.d.jobs().enqueue('pose');
+    if (!tagNeeded) this.maybePose();
     if (!tagNeeded && this.canAutoPoseTags()) this.d.jobs().enqueue('pose-tags');
     // 启动时（姿势库升级了、上次没匹配完）：识别不用跑就接着匹配
     if (!tagNeeded) this.requestPoseMatch();
@@ -449,9 +525,38 @@ export class Pipeline {
     return !!p && p.enabled() && p.isReady() && !this.paused('pose') && p.pendingCount() > 0;
   }
 
-  /** 刚打开姿势检索（或者导入、换了图）：能自动跑时排一轮；正在跑也再排一轮 */
+  /** 刚打开姿势检索（或者导入、要求重提）：能自动跑时排一轮；正在跑也再排一轮。用户的操作，不等识别模型 */
   requestPose(): void {
     if (this.canAutoPose()) this.d.jobs().enqueue('pose', { requeueIfRunning: true });
+  }
+
+  private poseTimer: NodeJS.Timeout | null = null;
+  /**
+   * 自动排提取姿势（识别完、启动时）：显卡上两个模型放不下、识别模型还在空闲倒计时（一张一张下图时刚识别完）时，
+   * 等它到点关了再排，免得现在关掉它、下一张图来了又重新加载。已经在等的不重复等
+   */
+  private maybePose(): void {
+    if (!this.canAutoPose() || this.poseTimer) return;
+    const enqueue = () => {
+      if (this.canAutoPose()) this.d.jobs().enqueue('pose');
+    };
+    const wait = (ms: number) => {
+      if (this.poseTimer) return;
+      if (ms <= 0) return enqueue();
+      this.poseTimer = setTimeout(() => {
+        this.poseTimer = null;
+        this.maybePose();
+      }, ms);
+      this.poseTimer.unref?.();
+    };
+    let ms: number | Promise<number>;
+    try {
+      ms = this.d.pose?.waitMs?.() ?? 0;
+    } catch {
+      ms = 0;
+    }
+    if (typeof ms === 'number') wait(ms);
+    else ms.then(wait, enqueue);
   }
 
   private maybePixiv(requeueIfRunning = true): void {

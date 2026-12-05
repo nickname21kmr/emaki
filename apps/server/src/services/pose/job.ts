@@ -15,7 +15,7 @@ import { classRefsFromDb, POSE_ELIGIBLE, poseOutdatedCount, posePending, posePen
 import { refreshClassSizes, syncPoseClasses, writePoses, type PoseRow } from '../../domain/pose/store.ts';
 import { dropWork, hasWork, markWork } from '../../propagation/work.ts';
 import { toAbs } from '../fs/paths.ts';
-import { spawnPoseDetector } from './client.ts';
+import { acquirePoseDetector, poseWaitMs, releasePoseDetector } from './client.ts';
 import { poseModelPaths, poseModelsReady, readDetThreshold } from './models.ts';
 import type { PoseDetectorFactory, PoseItemResult } from './protocol.ts';
 import { loadPoseWearAsset } from '../../domain/pose/posewearAsset.ts';
@@ -57,6 +57,8 @@ export function createPoseStage(deps: PoseStageDeps) {
     enabled: () => readSettings(db).pose.enabled,
     isReady: () => poseReady(deps.detector, deps.modelsDir),
     pendingCount: () => posePendingCount(db, poseRerunRequested(ctx)),
+    /** 自动排之前要不要等识别模型空下来（client.ts 的 poseWaitMs；假检测器不等） */
+    waitMs: (): number | Promise<number> => (deps.detector ? 0 : poseWaitMs(readSettings(db).tagger.device)),
     async run(job: JobContext): Promise<string> {
       if (!readSettings(db).pose.enabled) return '提取姿势：设置里没有打开';
       if (!poseReady(deps.detector, deps.modelsDir)) throw new Error('姿势模型还没准备好（设置 → 姿势检索里下载或复制）');
@@ -66,7 +68,7 @@ export function createPoseStage(deps: PoseStageDeps) {
       const rerunDone = () => {
         if (rerun && !poseOutdatedCount(db)) dropWork(db, 'pose-rerun');
       };
-      const total = posePendingCount(db, rerun);
+      let total = posePendingCount(db, rerun);
       job.setTotal(total);
       if (!total) {
         rerunDone();
@@ -78,12 +80,12 @@ export function createPoseStage(deps: PoseStageDeps) {
       const device = readSettings(db).tagger.device;
       job.setMessage(device === 'dml' ? '提取姿势：加载模型到显卡…' : '提取姿势：加载模型…');
       const paths = poseModelPaths(deps.modelsDir);
-      const detector = await (deps.detector ?? spawnPoseDetector)({
-        detectorPath: paths.detectorPath,
-        detThreshold: readDetThreshold(deps.modelsDir),
-        dwposePath: paths.dwposePath,
-        device,
-      });
+      // 真的子进程交给运行模型的统一管理（用完空闲 60 秒再关）；测试的假检测器每次起、用完 dispose
+      const opts = { detectorPath: paths.detectorPath, detThreshold: readDetThreshold(deps.modelsDir), dwposePath: paths.dwposePath, device };
+      const detector = await (deps.detector ?? acquirePoseDetector)(opts);
+      // 加载模型期间又进来的图这一轮也会提取（游标从最新的开始）：总数跟着加上，进度不超过 100%
+      const fresh = posePendingCount(db, rerun);
+      if (fresh > total) job.setTotal((total = fresh));
       const sel = db.prepare(
         `SELECT i.id, r.path AS root, i.rel_path AS rel FROM images i JOIN library_roots r ON r.id = i.root_id
          LEFT JOIN image_poses p ON p.image_id = i.id
@@ -148,7 +150,9 @@ export function createPoseStage(deps: PoseStageDeps) {
         }
       } finally {
         ctx.apply(() => refreshClassSizes(db));
-        await detector.dispose();
+        if (deps.detector) await detector.dispose();
+        // 取消时子进程可能卡在一批上：现在就关，下次起新的
+        else releasePoseDetector(job.signal.aborted);
       }
       rerunDone();
       return `提取姿势：${summary()}（${detector.device === 'dml' ? '显卡' : 'CPU'}）`;
