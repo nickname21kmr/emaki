@@ -288,6 +288,15 @@ export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights
       }
       if (bilingualTag && !strict.size) raw = new Set([bilingualTag]);
       if (qualifier && !strict.size && !scope.size) {
+        // 括号里的作品写法本地不认识（「フラン(転剣)」的「転剣」是简称）：离线索引里连括号一起的原名是 Danbooru 记的别名，
+        // 精确对上唯一一个角色就当身份依据（和作品限定的名字一样）；投稿里有作品标签时作品还要吻合。
+        const exact = [...new Set((snapshot?.exactCandidates(original) ?? []).map(tag => normalizeTag(snapshot!.costumeBase(tag))))];
+        const [only] = exact;
+        if (exact.length === 1 && only && (!workTags.size || worksFor(only).some(w => workTags.has(w)))) {
+          matched.add(only);
+          qualifiedNames.add(only);
+          continue;
+        }
         if (raw?.size || group.slice(1).some(n => characters.has(searchKey(n)))) unresolved = true;
         continue;
       }
@@ -344,7 +353,9 @@ export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights
       }
       // 普通描述的译名同时命中多个角色，没有原文身份或作品依据时不展开同名目录。
       if (!raw?.size && !scope.size && candidates.size > 1) continue;
-      if (snapshot && !candidates.size && !strict.size && scope.size) {
+      // 本地同名的角色都在别的作品里（「フラン」：东方、火焰纹章）时，照样按投稿的作品去离线索引里找（同名用作品消歧）；
+      // 找到作品对得上的就用它，找不到才留着本地那个跨作品的候选。
+      if (snapshot && scope.size && ![...candidates].some(compatible) && ![...strict].some(compatible)) {
         const compatibleSnapshot = (name: string, exact = true) => snapshot.candidates(name, exact)
           .map(tag => normalizeTag(snapshot.costumeBase(tag)))
           .filter(compatible);
@@ -362,8 +373,10 @@ export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights
             return !qualifier && isFullName(name) ? compatibleSnapshot(name) : [];
           });
         }
-        candidates = new Set(indexed);
-        if (candidates.size) unresolvedName = false;
+        if (indexed.length) {
+          candidates = new Set(indexed);
+          unresolvedName = false;
+        }
       }
       if (unresolvedName) unresolved = true;
       if (candidates.size > 1) ambiguous = true;

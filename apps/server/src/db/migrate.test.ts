@@ -97,6 +97,28 @@ describe('migrate', () => {
     ]);
   });
 
+  it('060：Pixiv 没对上、只给了候选的图，投稿缓存还在的重排；没缓存的、有角色的不动', () => {
+    copyMigrations(dir, 59);
+    migrate(db, { dir });
+    db.exec(`INSERT INTO library_roots (id, path) VALUES (1, 'D:/x');
+      INSERT INTO characters (id, name, source, created_at) VALUES (1, '甲', 'custom', 'x');
+      INSERT INTO images (id, root_id, rel_path, file_name, width, height, bytes, format, sha256, added_at, modified_at)
+        VALUES (1, 1, 'a.png', 'a.png', 1, 1, 1, 'png', 'a', 'x', 'x'), (2, 1, 'b.png', 'b.png', 1, 1, 1, 'png', 'b', 'x', 'x'),
+               (3, 1, 'c.png', 'c.png', 1, 1, 1, 'png', 'c', 'x', 'x'), (4, 1, 'd.png', 'd.png', 1, 1, 1, 'png', 'd', 'x', 'x');
+      INSERT INTO image_characters (image_id, character_id, decision, actor, added_at) VALUES (3, 1, 'manual', 'user', 'x');
+      INSERT INTO pixiv_artwork_cache (post_id, artwork, fetched_at) VALUES ('1', '{}', 'x');
+      INSERT INTO pixiv_character_checks (image_id, post_id, sha256, checked_at, result)
+        VALUES (1, '1', 'a', 'before', 'unmatched'), (2, '2', 'b', 'before', 'unmatched'), (3, '1', 'c', 'before', 'suggested'),
+               (4, '1', 'd', 'before', 'suggested');`);
+    migrate(db);
+    expect(db.prepare('SELECT image_id, checked_at, result FROM pixiv_character_checks ORDER BY image_id').all()).toEqual([
+      { image_id: 1, checked_at: null, result: null },
+      { image_id: 2, checked_at: 'before', result: 'unmatched' },
+      { image_id: 3, checked_at: 'before', result: 'suggested' },
+      { image_id: 4, checked_at: null, result: null },
+    ]);
+  });
+
   it('坏迁移整体回滚，user_version 不变', () => {
     // 复制一份迁移目录，追加一个会失败的迁移
     copyMigrations(dir);

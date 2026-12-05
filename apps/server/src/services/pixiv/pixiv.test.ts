@@ -1375,3 +1375,39 @@ describe('同一作品里互相印证', () => {
     expect(pixivLinks()).toEqual([{ image_id: 1, tag: A }, { image_id: 2, tag: A }, { image_id: 7, tag: A }]);
   });
 });
+
+describe('离线索引补上本地缺的写法（2026-12-05：フラン(転剣)、フラン）', () => {
+  const F = 'furan_(game_a)';
+  let index: OfflineCharacterIndex;
+  let indexDb: Db;
+  beforeEach(() => {
+    indexDb = openDatabase(':memory:');
+    indexDb.exec(`PRAGMA user_version=1;
+      CREATE TABLE character(tag TEXT PRIMARY KEY, works TEXT, names TEXT);
+      CREATE TABLE name(identity_key TEXT, search_key TEXT, tag TEXT);
+      CREATE TABLE work(identity_key TEXT, tag TEXT);`);
+    indexDb.prepare('INSERT INTO character VALUES (?,?,?)').run(F, '["game_a"]', JSON.stringify(['フラン(ゲA)', 'フラン']));
+    for (const n of ['フラン(ゲA)', 'フラン']) indexDb.prepare('INSERT INTO name VALUES (?,?,?)').run(identityKey(n), searchKey(n), F);
+    index = new OfflineCharacterIndex(indexDb);
+    // 本地词库里「フラン」是别的作品的角色
+    name(B, 'フラン');
+  });
+  afterEach(() => indexDb.close());
+  const matcher = () => {
+    const copyrights = new DanbooruCatalog(db, makeCatalog().copyrights, index);
+    return createPixivMatcher(db, new CharacterCatalog(db, { copyrights }), copyrights);
+  };
+
+  it('括号里的作品简称本地不认识：连括号的原名在离线索引里精确对上唯一一个角色，就是它；作品标签对不上不认', () => {
+    const match = matcher();
+    expect(match(art(5, ['フラン(ゲA)'], '1', ['ゲームA']))).toEqual({ tags: [F], automatic: true });
+    expect(match(art(5, ['フラン(ゲA)'], '1', []))).toEqual({ tags: [F], automatic: true });
+    expect(match(art(5, ['フラン(ゲA)'], '1', ['ゲームB'])).tags).toEqual([]);
+  });
+
+  it('本地同名的角色在别的作品里：按投稿的作品去离线索引里找；作品对得上本地的照旧用本地的', () => {
+    const match = matcher();
+    expect(match(art(5, ['フラン'], '1', ['ゲームA']))).toEqual({ tags: [F], automatic: true });
+    expect(match(art(5, ['フラン'], '1', ['ゲームB']))).toEqual({ tags: [B], automatic: true });
+  });
+});
