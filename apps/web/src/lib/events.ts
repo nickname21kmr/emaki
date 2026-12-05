@@ -93,6 +93,8 @@ export const JOB_SHOW_AFTER_MS = 1000;
 /** 显示过的任务结束后环留多久：同一条道接着跑的下一个任务接在同一个位置，下面的图标不挪 */
 export const JOB_LINGER_MS = 2000;
 const LANE_ORDER = ['gpu', 'io', 'plugin'] as const;
+/** 0～1，不超过 100%（任务跑的过程中又进来了图，进度可能比开始时数的总数多）；总数不知道是 null */
+const fraction = (job: Job): number | null => (job.total ? Math.min(1, Math.max(0, job.progress / job.total)) : null);
 
 export interface JobSlot {
   /** 位置（React key）：按任务道分，同一条道上接连的任务共用一个位置 */
@@ -122,7 +124,7 @@ export function jobSlots(jobs: Job[], times: Record<string, JobTimes>, now: numb
       else later(start + JOB_SHOW_AFTER_MS);
     }
     shown.sort((a, b) => a.start - b.start);
-    shown.forEach(({ job }, i) => slots.push({ key: `${lane}:${i}`, job, progress: job.total ? job.progress / job.total : null }));
+    shown.forEach(({ job }, i) => slots.push({ key: `${lane}:${i}`, job, progress: fraction(job) }));
     if (shown.length) continue;
     // 这条道上刚结束、显示过的（跑了 1 秒以上）：留一会儿
     let recent: { job: Job; end: number } | null = null;
@@ -134,7 +136,7 @@ export function jobSlots(jobs: Job[], times: Record<string, JobTimes>, now: numb
     }
     if (recent) {
       const { job, end } = recent;
-      slots.push({ key: `${lane}:0`, job, progress: job.status === 'done' ? 1 : job.total ? job.progress / job.total : 0 });
+      slots.push({ key: `${lane}:0`, job, progress: job.status === 'done' ? 1 : (fraction(job) ?? 0) });
       later(end + JOB_LINGER_MS);
     }
   }

@@ -504,6 +504,22 @@ describe('tagJob', () => {
     expect(pending()).toBe(0);
   });
 
+  it('加载模型的几秒里又入库了图：这一轮一起识别，总数跟着加上（进度不超过 100%）', async () => {
+    freshDb(1);
+    const ctx = ctxOf();
+    const factory = vi.fn(async (o: TaggerStartOptions) => {
+      const ins = db.prepare(
+        "INSERT INTO images (id, root_id, rel_path, file_name, width, height, bytes, format, sha256, added_at, modified_at) VALUES (?, 1, ?, ?, 10, 10, 1, 'png', ?, 'x', 'x')",
+      );
+      for (let i = 2; i <= 5; i++) ins.run(i, `${i}.png`, `${i}.png`, `s${i}`);
+      return scripted(o.device, () => null, 5, o.batchSize);
+    });
+    await runner(factory)(ctx);
+    expect((ctx.setTotal as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0])).toEqual([1, 5]);
+    expect(pending()).toBe(0);
+    expect(ctx.advance.mock.calls.reduce((n, c) => n + ((c[0] as number | undefined) ?? 1), 0)).toBe(5);
+  });
+
   it('一张一批还是显存不够（别的程序占着）：不改用 CPU，抛 VramBusyError 等一会儿再试', async () => {
     const oom = () => new Error('D3D12 failed with 8007000E (E_OUTOFMEMORY)');
     const factory = vi.fn(async (o: TaggerStartOptions) => scripted(o.device, () => oom(), 5, o.batchSize));

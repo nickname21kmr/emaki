@@ -68,7 +68,7 @@ export function createPoseStage(deps: PoseStageDeps) {
       const rerunDone = () => {
         if (rerun && !poseOutdatedCount(db)) dropWork(db, 'pose-rerun');
       };
-      const total = posePendingCount(db, rerun);
+      let total = posePendingCount(db, rerun);
       job.setTotal(total);
       if (!total) {
         rerunDone();
@@ -83,6 +83,9 @@ export function createPoseStage(deps: PoseStageDeps) {
       // 真的子进程交给运行模型的统一管理（用完空闲 60 秒再关）；测试的假检测器每次起、用完 dispose
       const opts = { detectorPath: paths.detectorPath, detThreshold: readDetThreshold(deps.modelsDir), dwposePath: paths.dwposePath, device };
       const detector = await (deps.detector ?? acquirePoseDetector)(opts);
+      // 加载模型期间又进来的图这一轮也会提取（游标从最新的开始）：总数跟着加上，进度不超过 100%
+      const fresh = posePendingCount(db, rerun);
+      if (fresh > total) job.setTotal((total = fresh));
       const sel = db.prepare(
         `SELECT i.id, r.path AS root, i.rel_path AS rel FROM images i JOIN library_roots r ON r.id = i.root_id
          LEFT JOIN image_poses p ON p.image_id = i.id

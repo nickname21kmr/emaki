@@ -61,7 +61,7 @@ export interface ArtistJobDeps {
 export function createArtistJobRunner(deps: ArtistJobDeps): JobRunner {
   const { db } = deps;
   return async (ctx) => {
-    const total = artistPendingCount(db);
+    let total = artistPendingCount(db);
     ctx.setTotal(total);
     if (!total) return '识别画师：没有需要补的图';
     const spec = findModel(ARTIST_MODEL)!;
@@ -85,6 +85,9 @@ export function createArtistJobRunner(deps: ArtistJobDeps): JobRunner {
     const factory = deps.clientFactory ?? acquireTagger;
     // 和识别任务一样的出错处理：子进程崩了按原样重开、显卡出错逐级降级、会弄崩子进程的图单独跳过
     const client = new ResilientTagger(await factory(startOpts), startOpts, factory, { signal: ctx.signal });
+    // 加载模型期间又进来的图这一轮也会补（游标从最新的开始）：总数跟着加上，进度不超过 100%
+    const fresh = artistPendingCount(db);
+    if (fresh > total) ctx.setTotal((total = fresh));
     const sel = db.prepare(`SELECT i.id, r.path AS root, i.rel_path AS rel ${PENDING} AND i.id < @before ORDER BY i.id DESC LIMIT @limit`);
     const nowIso = () => new Date(deps.now?.() ?? Date.now()).toISOString();
     let before = Number.MAX_SAFE_INTEGER;

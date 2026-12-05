@@ -94,3 +94,10 @@ describe('jobSlots：侧栏任务环（跑不到 1 秒的不显示，同一条�
     expect(useLiveJobs.getState().times.x!.end).toBeGreaterThanOrEqual(start!);
   });
 });
+
+describe('jobSlots 的进度', () => {
+  it('进度比总数多（跑的过程中又进来了图）：封顶 100%，不显示 2200%', () => {
+    const j = job({ id: 'tag', kind: 'tag', progress: 22, total: 1 });
+    expect(jobSlots([j], { tag: { start: 0, end: null } }, 5000).slots[0]!.progress).toBe(1);
+  });
+});
