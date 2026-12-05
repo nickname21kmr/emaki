@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { searchKey } from '@emaki/shared';
 import { openDatabase, type Db } from '../../db/connection.ts';
 import { migrate } from '../../db/migrate.ts';
@@ -13,9 +13,10 @@ import { DanbooruCatalog } from '../danbooru/catalog.ts';
 import { TagResultWriter } from '../../domain/evidence/tagger.ts';
 import { reevaluateAutoReaction } from '../../domain/curation/reevaluate.ts';
 import { PixivAccessError, PixivClient, type PixivArtwork } from './client.ts';
-import { createPixivMatcher } from './match.ts';
+import { createPixivMatcher, mentionedCandidate } from './match.ts';
 import { clearPendingPixivCache, pendingPixivCount, queuePixivImages, queueUnseenPixivAnimations, resetPixivBackoff, syncPixivCharacters } from './sync.ts';
 import { cacheArtwork } from './cache.ts';
+import { corroboratedCandidate, pixivCandidates } from '../../domain/evidence/pixiv.ts';
 
 let db: Db;
 let ctx: ReturnType<typeof createContext>;
@@ -1293,4 +1294,155 @@ it('关掉「未识别里也列出漫画页」时漫画页照样查 Pixiv（和�
   const client = { artwork: async () => art(2, ['アリス']) };
   await syncPixivCharacters(ctx, job, makeCatalog, client, 0);
   expect(links().map((r) => (r as { image_id: number }).image_id)).toEqual([1, 2]);
+});
+
+it('同一投稿里一个候选是另一个的形态（Danbooru implication）：多页按本体自动关联，形态只当候选，两个角色不合并', async () => {
+  const K = 'kuro_(game_a)';
+  name(K, 'クロ');
+  db.prepare("INSERT INTO danbooru_tags(name,category,implies,fetched_at) VALUES (?,4,?,'now')").run(K, JSON.stringify([A]));
+  const withImplications = () => {
+    const copyrights = new DanbooruCatalog(db, makeCatalog().copyrights);
+    return { catalog: new CharacterCatalog(db, { copyrights }), copyrights };
+  };
+  const { catalog, copyrights } = withImplications();
+  const match = createPixivMatcher(db, catalog, copyrights);
+  expect(catalog.normalizeTag(K)).toBe(K);
+  expect(match(art(5, ['アリス', 'クロ'], '123', ['ゲームA']))).toEqual({ tags: [A, K], automatic: true, forms: [K] });
+  // 单页照旧两个都确认；还有别的角色的多页投稿照旧只给候选
+  expect(match(art(1, ['アリス', 'クロ'], '123', ['ゲームA']))).toEqual({ tags: [A, K], automatic: true });
+  expect(match(art(5, ['アリス', 'クロ', 'ボブ']))).toEqual({ tags: [A, K, B], automatic: false });
+  expect(pixivCandidates(db, { tags: [A, K], automatic: true, forms: [K] })).toEqual([{ tag: A, score: 1 }, { tag: K, score: 0 }]);
+
+  const summary = await syncPixivCharacters(ctx, job, withImplications, { artwork: async () => art(5, ['アリス', 'クロ'], '123', ['ゲームA']) }, 0);
+  expect(summary).toContain('关联 2 张');
+  expect(db.prepare('SELECT DISTINCT c.danbooru_tag FROM image_characters ic JOIN characters c ON c.id=ic.character_id').pluck().all()).toEqual([A]);
+  expect(db.prepare("SELECT image_id,danbooru_tag FROM v_character_suggestions WHERE source='pixiv' ORDER BY image_id").all())
+    .toEqual([{ image_id: 1, danbooru_tag: K }, { image_id: 2, danbooru_tag: K }]);
+});
+
+describe('同一作品里互相印证', () => {
+  // 投稿 123 一共 n 页：1、2 待查，其余的模型已经认出（或按 how 关联）
+  function post(pages: number, recognized: [number, string][], how: 'tagger' | 'manual' | 'pixiv' = 'tagger') {
+    for (let id = 3; id <= pages; id++) addImage(id, '123');
+    for (const [id, tag] of recognized) {
+      const ch = makeCatalog().catalog.ensureCharacter(tag, 'now');
+      if (how === 'manual') db.prepare("INSERT INTO image_characters(image_id,character_id,decision,actor,added_at) VALUES (?,?,'manual','user','now')").run(id, ch.id);
+      else db.prepare(`INSERT INTO image_characters(image_id,character_id,decision,actor,rule,evidence_provider,evidence_tag,evidence_score,added_at)
+        VALUES (?,?,'auto','job:x','auto-accept@2',?,?,1,'now')`).run(id, ch.id, how, tag);
+    }
+  }
+  const pixivLinks = () => db.prepare(`SELECT ic.image_id, c.danbooru_tag AS tag FROM image_characters ic JOIN characters c ON c.id=ic.character_id
+    WHERE ic.evidence_provider='pixiv' ORDER BY ic.image_id`).all();
+  const twoCharacters = { artwork: async () => art(5, ['アリス', 'ボブ']) };
+
+  it('多页多个候选：别的页只认出其中一个（至少 3 页、超过一半），没认出的页也关联它', async () => {
+    post(5, [[3, A], [4, A], [5, A]]);
+    expect(corroboratedCandidate(db, '123', [A, B])).toBe(A);
+    const summary = await syncPixivCharacters(ctx, job, makeCatalog, twoCharacters, 0);
+    expect(summary).toContain('关联 2 张');
+    expect(pixivLinks()).toEqual([{ image_id: 1, tag: A }, { image_id: 2, tag: A }]);
+    expect(db.prepare('SELECT DISTINCT result FROM pixiv_character_checks').pluck().all()).toEqual(['linked']);
+    // 另一个候选照样留作建议
+    expect(db.prepare("SELECT DISTINCT danbooru_tag FROM v_character_suggestions WHERE source='pixiv'").pluck().all()).toEqual([B]);
+  });
+
+  it('手动关联的页也算', async () => {
+    post(5, [[3, A], [4, A], [5, A]], 'manual');
+    await syncPixivCharacters(ctx, job, makeCatalog, twoCharacters, 0);
+    expect(pixivLinks()).toHaveLength(2);
+  });
+
+  it.each([
+    ['两个候选都认出过（真的多角色）', 5, [[3, A], [4, A], [5, B]], 'tagger'],
+    ['只认出 2 页', 4, [[3, A], [4, A]], 'tagger'],
+    ['认出的不到一半', 7, [[3, A], [4, A], [5, A]], 'tagger'],
+    ['Pixiv 自己加的不算', 5, [[3, A], [4, A], [5, A]], 'pixiv'],
+  ] as const)('不印证：%s', async (_why, pages, recognized, how) => {
+    post(pages, recognized.map(([id, tag]) => [id, tag] as [number, string]), how);
+    const summary = await syncPixivCharacters(ctx, job, makeCatalog, twoCharacters, 0);
+    expect(summary).toContain('关联 0 张');
+    expect(pixivLinks().filter((l) => [1, 2].includes((l as { image_id: number }).image_id))).toEqual([]);
+    expect(db.prepare('SELECT result FROM pixiv_character_checks WHERE image_id=1').pluck().get()).toBe('suggested');
+  });
+
+  it('分批下载：前面的页查的时候还没印证，后面的页查的时候印证上了，前面只有候选的页一起关联', async () => {
+    await syncPixivCharacters(ctx, job, makeCatalog, twoCharacters, 0);
+    expect(pixivLinks()).toEqual([]);
+    post(7, [[3, A], [4, A], [5, A], [6, A]]);
+    queuePixivImages(ctx, [7]);
+    const summary = await syncPixivCharacters(ctx, job, makeCatalog, { artwork: async () => { throw new Error('用缓存'); } }, 0);
+    expect(summary).toContain('关联 3 张');
+    expect(pixivLinks()).toEqual([{ image_id: 1, tag: A }, { image_id: 2, tag: A }, { image_id: 7, tag: A }]);
+  });
+});
+
+describe('离线索引补上本地缺的写法（2026-12-05：フラン(転剣)、フラン）', () => {
+  const F = 'furan_(game_a)';
+  let index: OfflineCharacterIndex;
+  let indexDb: Db;
+  beforeEach(() => {
+    indexDb = openDatabase(':memory:');
+    indexDb.exec(`PRAGMA user_version=1;
+      CREATE TABLE character(tag TEXT PRIMARY KEY, works TEXT, names TEXT);
+      CREATE TABLE name(identity_key TEXT, search_key TEXT, tag TEXT);
+      CREATE TABLE work(identity_key TEXT, tag TEXT);`);
+    indexDb.prepare('INSERT INTO character VALUES (?,?,?)').run(F, '["game_a"]', JSON.stringify(['フラン(ゲA)', 'フラン']));
+    for (const n of ['フラン(ゲA)', 'フラン']) indexDb.prepare('INSERT INTO name VALUES (?,?,?)').run(identityKey(n), searchKey(n), F);
+    index = new OfflineCharacterIndex(indexDb);
+    // 本地词库里「フラン」是别的作品的角色
+    name(B, 'フラン');
+  });
+  afterEach(() => indexDb.close());
+  const matcher = () => {
+    const copyrights = new DanbooruCatalog(db, makeCatalog().copyrights, index);
+    return createPixivMatcher(db, new CharacterCatalog(db, { copyrights }), copyrights);
+  };
+
+  it('括号里的作品简称本地不认识：连括号的原名在离线索引里精确对上唯一一个角色，就是它；作品标签对不上不认', () => {
+    const match = matcher();
+    expect(match(art(5, ['フラン(ゲA)'], '1', ['ゲームA']))).toEqual({ tags: [F], automatic: true });
+    expect(match(art(5, ['フラン(ゲA)'], '1', []))).toEqual({ tags: [F], automatic: true });
+    expect(match(art(5, ['フラン(ゲA)'], '1', ['ゲームB'])).tags).toEqual([]);
+  });
+
+  it('本地同名的角色在别的作品里：按投稿的作品去离线索引里找；作品对得上本地的照旧用本地的', () => {
+    const match = matcher();
+    expect(match(art(5, ['フラン'], '1', ['ゲームA']))).toEqual({ tags: [F], automatic: true });
+    expect(match(art(5, ['フラン'], '1', ['ゲームB']))).toEqual({ tags: [B], automatic: true });
+  });
+});
+
+describe('标题、说明里写了候选的全名（2026-12-05）', () => {
+  const titled = (title: string, comment = '') => ({ ...art(5, ['アリス', 'ボブ']), illustTitle: title, illustComment: comment });
+  const pixivLinks = () => db.prepare(`SELECT ic.image_id, c.danbooru_tag AS tag FROM image_characters ic JOIN characters c ON c.id=ic.character_id
+    WHERE ic.evidence_provider='pixiv' ORDER BY ic.image_id`).all();
+
+  it('多页两个候选、标题里写了其中一个的全名：就是它', async () => {
+    const summary = await syncPixivCharacters(ctx, job, makeCatalog, { artwork: async () => titled('アリスちゃん 5p') }, 0);
+    expect(summary).toContain('关联 2 张');
+    expect(pixivLinks()).toEqual([{ image_id: 1, tag: A }, { image_id: 2, tag: A }]);
+  });
+
+  it('说明里写的也算（去掉 HTML 和链接）；两个都写了、只写了短名的不认', async () => {
+    const { catalog, copyrights } = makeCatalog();
+    const m = createPixivMatcher(db, catalog, copyrights);
+    expect(mentionedCandidate(m, titled('', '今日は<br />アリス<a href="https://x.test/ボブソン">link</a>'), [A, B])).toBe(A);
+    name(B, 'ボブソン');
+    const m2 = createPixivMatcher(db, makeCatalog().catalog, copyrights);
+    expect(mentionedCandidate(m2, titled('アリスとボブソン'), [A, B])).toBeNull();
+    expect(mentionedCandidate(m2, titled('ボブ'), [A, B])).toBeNull();
+  });
+
+  it('以前的缓存没有标题：只给了候选的投稿补取一次；取过的不再取', async () => {
+    cacheArtwork(db, art(5, ['アリス', 'ボブ']), 'before');
+    const client = { artwork: vi.fn().mockResolvedValue(titled('アリス')) };
+    await syncPixivCharacters(ctx, job, makeCatalog, client, 0);
+    expect(client.artwork).toHaveBeenCalledTimes(1);
+    expect(pixivLinks()).toHaveLength(2);
+    // 取过（带了标题、说明）的缓存：下次不再为这个补取
+    addImage(3, '123');
+    queuePixivImages(ctx, [3]);
+    await syncPixivCharacters(ctx, job, makeCatalog, client, 0);
+    expect(client.artwork).toHaveBeenCalledTimes(1);
+  });
 });

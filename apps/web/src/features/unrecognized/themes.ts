@@ -38,9 +38,17 @@ export const THEME_META: Record<UnrecognizedTheme, { label: string; hint: string
     rule: '没有人物（no_humans ≥ 0.6），或画面质量分很低（截图、文字、照片的特征），或真人男性梗图。',
     tip: '全选后按 C 改成照片、文字或截图，它们会移到别册。',
   },
+  ai: {
+    label: 'AI 图',
+    hint: 'Pixiv 标了 AI、带 AI 标签的',
+    rule: '「AI 图」插件认出的：Pixiv 官方的 AI 标注，更早的投稿看 AIイラスト、NovelAI 这类标签，也有你在看图器里标的。漫画页还在「漫画」里。',
+    tip: 'AI 画的也照样能归到角色；不是 AI 的在看图器里点「AI」改掉。',
+  },
 };
 
-export const PRECEDENCE_NOTE = '一张图只放一组：先认漫画、不像插画、敏感，再看多人、泳装、兽耳、女仆·和服，最后才是腿·足、胸。';
+/** ai：「AI 图」插件启用着（AI 图排在漫画后面、不像插画前面） */
+export const precedenceNote = (ai: boolean) =>
+  `一张图只放一组：先认漫画、${ai ? 'AI 图、' : ''}不像插画、敏感，再看多人、泳装、兽耳、女仆·和服，最后才是腿·足、胸。`;
 
 
 export const ORDER_NOTE = {
@@ -51,4 +59,4 @@ export const ORDER_NOTE = {
 } as const;
 
 /** 目次里的汉字序号 */
-export const CJK_NO = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十'];
+export const CJK_NO = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一'];

@@ -124,6 +124,7 @@ object Json {
                 imageId = if (r.isNull("imageId")) null else r.getString("imageId"),
                 deleted = r.optBoolean("deleted", false),
                 dir = if (!r.has("dir") || r.isNull("dir")) null else r.getString("dir"),
+                place = r.optJSONObject("place")?.let { p -> LibraryPlace(p.getString("rootId"), p.getString("folder")) },
             )
         }
     }
@@ -173,6 +174,7 @@ object Json {
                         put("new", i.new)
                         put("newBytes", i.newBytes)
                         put("folder", i.folder ?: JSONObject.NULL)
+                        if (i.folderRoot != null) put("folderRoot", i.folderRoot)
                         put("folderCount", i.folderCount)
                     })
                 }
@@ -201,6 +203,7 @@ object Json {
                 .filter { it.optBoolean("sync", false) }
                 .map { it.getString("path") }
                 .toSet(),
+            inventory = o.optBoolean("inventory", false),
         )
     }
 }

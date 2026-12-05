@@ -67,7 +67,7 @@ describe('契约夹具上的关键查询', () => {
         unsure: 1,
         untagged: 1,
         shelved: 0,
-        themes: { legs: 1, chest: 0, nsfw: 0, swim: 0, kemono: 0, costume: 0, multi: 0, other: 0, comic: 0, odd: 0 },
+        themes: { legs: 1, chest: 0, nsfw: 0, swim: 0, kemono: 0, costume: 0, multi: 0, other: 0, comic: 0, odd: 0, ai: 0 },
         retaggable: 6,
         kinds: { illustration: { total: 7, suggested: 5, unsure: 1, untagged: 1, shelved: 0 }, comic: none },
       },

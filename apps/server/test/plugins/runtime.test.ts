@@ -4,12 +4,13 @@
  * 下载 → 导入（去重）；设置和凭证（视图读不到）；后台任务的进度和取消；崩了记错误、重启，多次就自动停用，Emaki 照常；事件。
  */
 import type { PluginsState } from '@emaki/shared';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { EventBus } from '../../src/core/events.ts';
 import { PluginRuntime, type RuntimeOptions } from '../../src/services/plugins/runtime/host.ts';
 import type { LoginWindow, LoginWindowOptions } from '../../src/services/plugins/runtime/loginWindow.ts';
+import { sharp } from '../../src/services/image/sharpConfig.ts';
 import { SqliteDataSource } from '../helpers/client.ts';
 import { makeTmpDir } from '../helpers/tmp.ts';
 
@@ -158,6 +159,27 @@ describe('插件的服务端逻辑', () => {
     // 导入记成插件
     const actor = ds.ctx.db.prepare("SELECT actor FROM command_log WHERE command = 'library.import' ORDER BY id DESC").pluck().get();
     expect(actor).toBe('plugin:test.echo@0.1.0');
+  });
+
+  it('整个作品一起导入：一模一样的几页各存一份；作者删了一页、页码挪了位再下，不再把每一页存一份（2026-11-29）', async () => {
+    await start();
+    const data = ds.plugins.dataDir(ID);
+    mkdirSync(path.join(data, 'dl'), { recursive: true });
+    // 两种内容：A（封面，作品里出现两次：第 0 页、第 2 页）、B（第 1 页）
+    const A = PNG;
+    const B = await sharp({ create: { width: 3, height: 2, channels: 3, background: '#2c9' } }).png().toBuffer();
+    const put = (name: string, bytes: Buffer) => {
+      writeFileSync(path.join(data, 'dl', name), bytes);
+      return { path: `dl/${name}`, fileName: name };
+    };
+    type Items = { items: { status: string }[] };
+    const first = await host<Items>('import', { files: [put('9000_p0.png', A), put('9000_p1.png', B), put('9000_p2.png', A)] });
+    expect(first.items.map((i) => i.status)).toEqual(['imported', 'imported', 'imported']);
+    expect(readdirSync(path.join(lib, '下载')).sort()).toEqual(['9000_p0.png', '9000_p1.png', '9000_p2.png']);
+    // 作者删了第 0 页：现在是 B、A（第 0、1 页），页码都挪了一位；整个作品再下，什么都不多存
+    const shifted = await host<Items>('import', { files: [put('9000_p0.png', B), put('9000_p1.png', A)] });
+    expect(shifted.items.map((i) => i.status)).toEqual(['existing', 'existing']);
+    expect(readdirSync(path.join(lib, '下载')).sort()).toEqual(['9000_p0.png', '9000_p1.png', '9000_p2.png']);
   });
 
   it('设置和凭证：插件的服务端读得到；网页只看得到凭证填没填；视图的存储里没有', async () => {

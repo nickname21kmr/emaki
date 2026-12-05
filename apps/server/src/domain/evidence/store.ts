@@ -12,7 +12,7 @@ import type { UndoRecorder } from '../../datasource/sqlite/undo.ts';
 import { stmt, type DomainTx } from '../tx.ts';
 
 /** 给角色候选的证据来源 */
-export type CharacterEvidenceProvider = 'tagger' | 'pixiv' | `plugin:${string}`;
+export type CharacterEvidenceProvider = 'tagger' | 'pixiv' | 'danbooru' | `plugin:${string}`;
 
 /** 一个角色候选 */
 export interface CharacterCandidate {

@@ -263,6 +263,9 @@
       .card.page {
         cursor: default;
       }
+      .card.page[role='checkbox'] {
+        cursor: pointer;
+      }
       .actions {
         position: fixed;
         left: 50%;
@@ -353,6 +356,8 @@
       // 从图片的来源（Pixiv 作品页的链接）点进来的：先显示这个作品（不记住，下次打开还是原来的标签）
       const workId = /^https:\/\/www\.pixiv\.net\/(?:[a-z]{2}\/)?artworks\/(\d{1,12})(?:[/?#]|$)/i.exec(view.link ?? '')?.[1] ?? null;
       let work = null;
+      /** 「作品」里勾上的几张（页码从 0 数）：只下这几张 */
+      const chosenPages = new Set();
       if (workId) {
         state.tab = 'work';
         document.querySelector('[data-tab="work"]').hidden = false;
@@ -595,6 +600,7 @@
         $('work').innerHTML = '<p class="muted">加载中…</p>';
         try {
           work = await view.call('pixiv-browser.work', { id: workId });
+          chosenPages.clear();
         } catch (e) {
           if (gen !== generation) return;
           $('work').innerHTML = '';
@@ -614,6 +620,8 @@
         // R-18 没登录：下载要每一页的原图地址，Pixiv 不给，按钮先不出，下面说要先登录
         const action = w.needLogin ? '' : !w.have ? '下载这个作品' : w.downloaded ? '' : `补齐剩下的 ${missing} 张`;
         const kind = w.type === 'ugoira' ? '动图' : `${w.pages} 张`;
+        // 多张的作品可以只下其中几张：点图勾上
+        const pickable = !w.needLogin && w.type !== 'ugoira' && w.pageThumbs.length > 1;
         $('work').innerHTML = `
           <div class="work-head">
             <div>
@@ -623,13 +631,16 @@
             <div class="work-actions">
               ${stateText ? `<span class="state ${w.downloaded ? '' : 'part'}">${esc(stateText)}</span>` : ''}
               ${action ? `<button id="wdl" class="primary">${esc(action)}</button>` : ''}
+              <button id="wsome" class="primary" hidden></button>
+              <button id="wclear" hidden>清除</button>
               <button id="wopen">在 Pixiv 网站打开 ↗</button>
             </div>
           </div>
           ${w.needLogin ? `<p class="muted">这是 R-18 作品：要看每一页${w.downloaded ? '' : '、下载或补齐'}，先${LOGIN}</p>` : ''}
+          ${pickable ? '<p class="muted">点图勾上几张，可以只下这几张。</p>' : ''}
           <div class="grid">${w.pageThumbs
             .map(
-              (p, i) => `<div class="card page"><div class="pic"><img alt="" data-thumb="${esc(p.thumb ?? '')}" /></div>
+              (p, i) => `<div class="card page" data-page="${i}" ${pickable ? 'role="checkbox" aria-selected="false"' : ''}><div class="pic"><img alt="" data-thumb="${esc(p.thumb ?? '')}" />${pickable ? '<span class="check">✓</span>' : ''}</div>
                 <div class="u"><span>${w.type === 'ugoira' ? '动图（第一帧）' : `第 ${i + 1} 张`}</span></div></div>`,
             )
             .join('')}</div>`;
@@ -646,12 +657,62 @@
               $('wdl').disabled = false;
             }
           };
+        if (pickable) {
+          $('work')
+            .querySelector('.grid')
+            .addEventListener('click', (e) => {
+              const card = e.target.closest('.card.page');
+              if (!card) return;
+              const i = Number(card.dataset.page);
+              if (chosenPages.has(i)) chosenPages.delete(i);
+              else chosenPages.add(i);
+              renderPicked();
+            });
+          $('wclear').onclick = () => {
+            chosenPages.clear();
+            renderPicked();
+          };
+          $('wsome').onclick = async () => {
+            const pages = [...chosenPages].sort((a, b) => a - b);
+            $('wsome').disabled = true;
+            try {
+              note(esc((await view.call('pixiv-browser.download', { works: [{ id: w.id, pages }] })).message));
+              chosenPages.clear();
+              renderPicked();
+            } catch (e) {
+              note(esc(e.message ?? e), true);
+            } finally {
+              $('wsome').disabled = false;
+            }
+          };
+        }
+        renderPicked();
+      }
+
+      /** 「作品」里勾上的几张：图上打勾，「下载选中的 N 张」代替整个作品的下载 */
+      function renderPicked() {
+        const n = chosenPages.size;
+        for (const card of $('work').querySelectorAll('.card.page[role="checkbox"]')) card.setAttribute('aria-selected', String(chosenPages.has(Number(card.dataset.page))));
+        if (!$('wsome')) return;
+        $('wsome').hidden = n === 0;
+        $('wsome').textContent = `下载选中的 ${n} 张`;
+        $('wclear').hidden = n === 0;
+        if ($('wdl')) $('wdl').hidden = n > 0;
       }
 
       function renderActions() {
         $('actions').hidden = selected.size === 0;
         $('count').textContent = `已选 ${selected.size} 个`;
-        for (const card of document.querySelectorAll('.card')) card.setAttribute('aria-selected', String(selected.has(card.dataset.id)));
+        // 选中的标第几个：下载、入库就按这个顺序（点的先后；取消再选排到最后）
+        const order = new Map([...selected].map((id, i) => [id, i + 1]));
+        for (const card of $('grid').querySelectorAll('.card')) {
+          const k = order.get(card.dataset.id);
+          card.setAttribute('aria-selected', String(!!k));
+          const check = card.querySelector('.check');
+          if (!check) continue;
+          check.textContent = k ? String(k) : '✓';
+          check.style.fontSize = k >= 100 ? '10px' : '';
+        }
       }
 
       $('grid').addEventListener('click', (e) => {

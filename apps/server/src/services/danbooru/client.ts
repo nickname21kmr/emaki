@@ -12,6 +12,7 @@ import {
   AliasSchema,
   ArtistSchema,
   AutocompleteSchema,
+  PixivMirrorPostSchema,
   RelatedSchema,
   TAG_ONLY,
   TagSchema,
@@ -19,6 +20,7 @@ import {
   type DbAlias,
   type DbArtist,
   type DbAutocomplete,
+  type DbPixivMirrorPost,
   type DbRelated,
   type DbTag,
   type DbWiki,
@@ -117,6 +119,12 @@ export class DanbooruClient {
       if (!parsed.success) throw new DanbooruError(`Danbooru 响应格式变了：${parsed.error.message}`, 'parse');
       return parsed.data;
     }
+  }
+
+  /** 来源是这个 Pixiv 投稿的帖子（含删掉的：标签照样能用） */
+  async postsByPixivId(id: string, signal: AbortSignal): Promise<DbPixivMirrorPost[]> {
+    if (!/^\d{1,12}$/.test(id)) throw new Error('无效的 Pixiv 作品 ID');
+    return this.request('/posts.json', { tags: `pixiv:${id} status:any`, limit: '100', only: 'id,source,tag_string_character' }, PixivMirrorPostSchema.array(), signal);
   }
 
   async tagsByNames(names: string[], signal: AbortSignal): Promise<DbTag[]> {

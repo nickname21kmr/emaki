@@ -19,6 +19,7 @@
 import {
   AI_VIEW_SCOPES,
   BUILTIN_PLUGINS,
+  builtinDefaultEnabled,
   SCOPES,
   EMPTY_GRANT,
   missingPermissions,
@@ -185,6 +186,25 @@ export class Plugins {
         else patched.push({ point, label: this.ctx.points.label(point), plugins: [w.plugin] });
       }
     return { ...resolved, ...(patched.length && { patched }), ...(webPatches.length && { webPatches }) };
+  }
+
+  /**
+   * 内置插件现在启用没有（服务端的查询自己用，比如「AI 图」插件：docs/plugins.md 12.13）。只读一行，不算整个状态：
+   * 没动过开关按它的默认（BuiltinPlugin.defaultEnabled），安全模式下也按默认
+   */
+  builtinEnabled(id: string): boolean {
+    const m = BUILTIN_PLUGINS.find((x) => x.id === id);
+    if (!m) return false;
+    if (m.required) return true;
+    const fallback = builtinDefaultEnabled(m);
+    if (this.safeMode) return fallback;
+    const row = this.db.prepare('SELECT enabled FROM plugin_state WHERE id = ?').pluck().get(id) as number | undefined;
+    return row === undefined ? fallback : row === 1;
+  }
+
+  /** 内置插件的一项设置（setting@1）；没填是 null */
+  builtinSetting(id: string, key: string): string | null {
+    return this.settings.get(id, key);
   }
 
   /** 某个值现在生效的是什么（服务端自己用，比如图片列表没给排序时按它排；安全模式下是内置默认） */
@@ -996,10 +1016,22 @@ export class Plugins {
       manifest: p.manifest,
       source: p.source,
       required: p.required,
-      enabled: p.required || (safe ? p.source === 'builtin' : p.row ? p.row.enabled === 1 : true),
+      // 没动过开关：内置的按它的默认（「AI 图」这类默认停用），别的启用；安全模式下内置的按默认、别的不加载
+      enabled:
+        p.required ||
+        (safe
+          ? p.source === 'builtin' && builtinDefaultEnabled(p.manifest)
+          : p.row
+            ? p.row.enabled === 1
+            : p.source !== 'builtin' || builtinDefaultEnabled(p.manifest)),
       displayName: safe ? null : (p.row?.display_name ?? null),
       enabledAt: p.row?.enabled_at ?? null,
       problems: p.problems,
+      // 内置插件的设置（「AI 图」的开关）：宿主照样画在插件详情里
+      ...(p.source === 'builtin' &&
+        p.manifest.contributes['setting@1']?.length && {
+          extra: { settings: this.settings.values(p.manifest.id, p.manifest.contributes['setting@1']) },
+        }),
       ...(p.source !== 'builtin' && {
         extra: {
           errors: errors.get(p.manifest.id) ?? [],

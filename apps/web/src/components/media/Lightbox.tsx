@@ -305,7 +305,17 @@ function LightboxView({
   const [revealed, setRevealed] = useState<ReadonlySet<ID>>(() => new Set());
   const zoomApi = useZoomPan(id);
   const actions = useImageActions(
-    base ? { id, favorite: base.favorite, original: !!base.original, rating: base.rating, kind: base.kind, characterIds: base.characterIds } : undefined,
+    base
+      ? {
+          id,
+          favorite: base.favorite,
+          original: !!base.original,
+          ai: detail?.ai?.ai,
+          rating: base.rating,
+          kind: base.kind,
+          characterIds: base.characterIds,
+        }
+      : undefined,
   );
 
   // 记录切换方向，给入场动画用

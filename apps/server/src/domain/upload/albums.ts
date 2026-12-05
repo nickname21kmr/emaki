@@ -2,26 +2,43 @@
  * 同步相册（B2，docs/mobile.md 5.5）：表 device_albums、device_sync 只有这里写（单一写入者）。
  *
  * - App 报上来手机上的相册（一个相册 = 一个文件夹，不含子文件夹）、盘点结果、同步状态（reportAlbums）；
- * - 电脑上或手机上改哪些相册同步、新图放到哪、只在 Wi-Fi / 充电时（setAlbums）；
- * - 传上来的图放到「上传到」下的哪个文件夹（albumDir，upload.ts 的 completeUpload 用）。
+ * - 电脑上或手机上改哪些相册同步、新图放到哪、只在 Wi-Fi / 充电时，电脑上让手机盘点（setAlbums）；
+ * - 传上来的图放到电脑上的哪里（albumPlace，upload.ts 的 completeUpload 用）。
  *
  * 新图放到哪（autoDir），第一次打开同步时定下来，之后不再自动变：
- * 1. 跟着老图走：盘点时这个相册里已经在电脑上的图，大部分（过半、至少 3 张）在「上传到」里的同一个文件夹 → 放那里；
- * 2. 没有老图：取手机路径里有意义的部分当文件夹名（albumFolderName：去掉 DCIM / Pictures / Download 这类标准目录、
+ * 1. 跟着老图走：盘点时这个相册里已经在电脑上的图，大部分（过半、至少 3 张）在同一个文件夹 → 放那里。
+ *    App 0.8.0 起看整个图库（老图拷到了「上传到」外面也跟着，dir_root 记那个图库文件夹）；旧的 App 只报「上传到」里的；
+ * 2. 没有老图：「上传到」下按手机路径里有意义的部分取名（albumFolderName：去掉 DCIM / Pictures / Download 这类标准目录、
  *    纯数字的编号、「图片收藏」这类泛称），和别的相册取出来的名字一样（不分大小写）就放到那个相册定下来的文件夹。
  *
- * 建议同步（suggests）：盘点过，电脑上已有的图过半（至少 3 张）在这台设备的「上传到」里，也就是以前拷过的相册。
+ * 建议同步（suggests，2026-12-03 起）：App 存图的文件夹（albumCategory 是 normal）、至少 10 张、最近半年还有新图。
+ * 以前按「电脑上已有的图过半在『上传到』里」建议：新用户一个建议都没有，老图拷到了别处的也没有，全拷过的又全都建议。
+ * 相机、截图单独一组不建议；聊天软件、购物出行工具类 App、缓存、散图不建议（hint 写为什么）。
  */
-import type { AlbumDirReason, AlbumSyncConfig, AlbumSyncInfo, AlbumSyncState, DeviceAlbum } from '@emaki/shared';
+import type {
+  AlbumCategory,
+  AlbumDirReason,
+  AlbumSyncConfig,
+  AlbumSyncInfo,
+  AlbumSyncState,
+  DeviceAlbum,
+  UploadTarget,
+} from '@emaki/shared';
 import type { Device } from '../../access/devices.ts';
 import type { SqliteContext } from '../../datasource/sqlite/context.ts';
 import { BadRequestError, NotFoundError } from '../../http/errors.ts';
+import { ROOT_ACTIVE, VISIBLE } from '../../readmodel/terms.ts';
 import { ComicAreas } from '../../services/classify/comicAreas.ts';
 import { normalizeSubdir } from '../library/move.ts';
 import { safeName, uploadTarget } from './upload.ts';
 
-/** 跟着老图走、建议同步，至少要有这么多张作证 */
+/** 跟着老图走，至少要有这么多张作证 */
 export const MIN_EVIDENCE = 3;
+/** 建议同步：至少这么多张 */
+export const SUGGEST_MIN_COUNT = 10;
+/** 建议同步：最新一张在这么多天内（还在往里存图） */
+export const ACTIVE_DAYS = 180;
+const DAY_MS = 86_400_000;
 /** App 报的「正在盘点 / 同步」这么久没更新就不算在跑了（App 被系统杀掉了） */
 export const STALE_RUNNING_MS = 15 * 60_000;
 
@@ -83,6 +100,49 @@ export function albumFolderName(albumPath: string): string {
   return parts.join('/') || '相册';
 }
 
+const CAMERA_DIR = /^(camera|opencamera|camera360|\d{3}[a-z_]{5})$/i; // 100ANDRO、101MSDCF 这类相机的编号文件夹
+const SCREENSHOT_DIR = /^(screenshots?|screen ?shots?|screencapture|screenrecorder|截屏|截图|屏幕截图|录屏)$/i;
+const CACHE_DIR = /^(\..*|cache|caches|thumbs?|thumbnails?|tmp|temp|splash|logs?)$/i;
+const CACHE_TOP = new Set(['miui', 'tencent', 'mob']);
+const CHAT_DIR =
+  /^(qq|qq_?images|qqfile_recv|tim|weixin|wechat|wxwork|wework|whatsapp( images)?|line|kakaotalk|messenger|dingtalk|钉钉|飞书|lark|feishu)$/i;
+const APPS_DIR =
+  /^(taobao|tmall|jd|jdimage|pindd|pinduoduo|dianping|meituan|ctrip|trip_image|alipay|cainiao|eleme|xianyu|idlefish|amap|autonavi|baidumap|百度地图|高德地图|didi|scanner|camscanner)$/i;
+/** 只有这一段时是散图（Download 不算：浏览器下载的图都在这） */
+const LOOSE_TOP = new Set(['pictures', 'dcim', 'documents', 'movies']);
+
+/**
+ * 相册是哪一类（按手机上的路径认）。两台真机（小米平板 6 Pro、REDMI K80 Pro）的相册清单验证过：
+ * 按 normal + 至少 10 张 + 半年内有新图建议的，K80 上正好是用户自己选的 4 个（DCIM/tieba、Pictures/bili、Download、Pictures/知乎）
+ */
+export function albumCategory(albumPath: string): AlbumCategory {
+  const segs = albumPath.split('/').filter(Boolean);
+  const low = segs.map((s) => s.toLowerCase());
+  if (segs.some((s) => SCREENSHOT_DIR.test(s))) return 'screenshot';
+  if (low[0] === 'dcim' && segs.slice(1).some((s) => CAMERA_DIR.test(s))) return 'camera';
+  // Android/media/<包名>/… 是 App 存给人看的图（微信 8.0 起存在这），Android/data 是 App 自己用的
+  if (CACHE_TOP.has(low[0] ?? '') || (low[0] === 'android' && low[1] !== 'media') || segs.some((s) => CACHE_DIR.test(s))) return 'cache';
+  if (segs.some((s) => CHAT_DIR.test(s))) return 'chat';
+  if (segs.some((s) => APPS_DIR.test(s))) return 'apps';
+  if (segs.length === 1 && LOOSE_TOP.has(low[0]!)) return 'generic';
+  return 'normal';
+}
+
+const CATEGORY_HINT: Record<Exclude<AlbumCategory, 'normal' | 'generic'>, string> = {
+  camera: '相机拍的照片',
+  screenshot: '截图、录屏',
+  chat: '聊天软件存的图',
+  apps: '购物、出行、工具类 App 存的图',
+  cache: '缓存、App 自己用的图',
+};
+
+/** 最新一张离现在几天；没有是 null */
+function idleDays(latestAt: string | null, now: number): number | null {
+  if (!latestAt) return null;
+  const t = Date.parse(latestAt);
+  return Number.isNaN(t) ? null : Math.max(0, Math.floor((now - t) / DAY_MS));
+}
+
 interface AlbumRow {
   device_id: string;
   path: string;
@@ -99,10 +159,12 @@ interface AlbumRow {
   inv_new: number | null;
   inv_new_bytes: number | null;
   inv_folder: string | null;
+  inv_folder_root: number | null;
   inv_folder_count: number | null;
   inventoried_at: string | null;
   sync: number;
   dir: string | null;
+  dir_root: number | null;
   dir_reason: AlbumDirReason | null;
   pending: number | null;
   rejected: number | null;
@@ -121,45 +183,113 @@ interface SyncRow {
   summary_at: string | null;
   reported_at: string | null;
   inventoried_at: string | null;
+  inventory_requested_at: string | null;
   synced_at: string | null;
 }
 
+/** 同步着的在前，然后按最新一张从新到旧 */
 const rowsOf = (ctx: SqliteContext, deviceId: string) =>
-  ctx.db.prepare('SELECT * FROM device_albums WHERE device_id = ? ORDER BY sync DESC, count DESC, path').all(deviceId) as AlbumRow[];
+  ctx.db
+    .prepare('SELECT * FROM device_albums WHERE device_id = ? ORDER BY sync DESC, latest_at IS NULL, latest_at DESC, path')
+    .all(deviceId) as AlbumRow[];
 
-/** 建议同步：以前拷过的相册（电脑上已有的图过半在这台设备的「上传到」里） */
-export function suggests(r: Pick<AlbumRow, 'inventoried_at' | 'inv_have' | 'inv_in_target'>): boolean {
-  const inTarget = r.inv_in_target ?? 0;
-  return r.inventoried_at !== null && inTarget >= MIN_EVIDENCE && inTarget * 2 > (r.inv_have ?? 0);
+/** 建议同步：App 存图的文件夹、至少 10 张、最近半年还有新图（手机上还在往里存） */
+export function suggests(r: Pick<AlbumRow, 'path' | 'count' | 'latest_at' | 'gone_at'>, now: number): boolean {
+  const idle = idleDays(r.latest_at, now);
+  return r.gone_at === null && albumCategory(r.path) === 'normal' && r.count >= SUGGEST_MIN_COUNT && idle !== null && idle <= ACTIVE_DAYS;
+}
+
+/** 为什么建议、为什么不建议 */
+function hintOf(r: AlbumRow, now: number): string {
+  const c = albumCategory(r.path);
+  if (c === 'generic') return `直接放在 ${r.path} 下的散图`;
+  if (c !== 'normal') return CATEGORY_HINT[c];
+  const idle = idleDays(r.latest_at, now);
+  if (idle === null) return '不知道最近有没有新图';
+  if (idle > ACTIVE_DAYS) return idle >= 365 ? `${Math.floor(idle / 365)} 年多没有新图` : `${Math.floor(idle / 30)} 个月没有新图`;
+  if (r.count < SUGGEST_MIN_COUNT) return `只有 ${r.count} 张`;
+  return idle === 0 ? '今天还有新图' : `${idle} 天前还有新图`;
+}
+
+/** 能放图的图库文件夹（在用、自动识别的）：id → 路径 */
+function placeRoots(ctx: SqliteContext): Map<number, string> {
+  const rows = ctx.db.prepare(`SELECT id, path FROM library_roots WHERE ${ROOT_ACTIVE('')} AND content_mode = 'auto'`).all() as {
+    id: number;
+    path: string;
+  }[];
+  return new Map(rows.map((r) => [r.id, r.path]));
+}
+
+/** 这个文件夹能不能放传上来的图：图库文件夹在用、自动识别，不在「按漫画导入」的范围里 */
+function placeable(ctx: SqliteContext, roots: Map<number, string>, rootId: number, dir: string): boolean {
+  return roots.has(rootId) && !ComicAreas.load(ctx.db).of(rootId, [dir, 'x.jpg'].filter(Boolean).join('/'));
+}
+
+interface Auto {
+  dir: string;
+  /** dir 相对哪个图库文件夹；null 是相对「上传到」 */
+  root: number | null;
+  reason: AlbumDirReason;
+  note: string;
 }
 
 /** 还没定下来时，新图会放到哪（跟着老图走 → 按路径取名、和同名的相册放一起） */
-function autoDir(r: AlbumRow, rows: AlbumRow[]): { dir: string; reason: AlbumDirReason; note: string } {
+function autoDir(ctx: SqliteContext, roots: Map<number, string>, r: AlbumRow, rows: AlbumRow[]): Auto {
   const folderCount = r.inv_folder_count ?? 0;
-  if (r.inv_folder !== null && folderCount >= MIN_EVIDENCE && folderCount * 2 > (r.inv_in_target ?? 0)) {
+  // 看整个图库报的（App 0.8.0 起）：过半是对电脑上有的；旧的 App 只数了「上传到」里的
+  const base = r.inv_folder_root === null ? (r.inv_in_target ?? 0) : (r.inv_have ?? 0);
+  if (r.inv_folder !== null && folderCount >= MIN_EVIDENCE && folderCount * 2 > base) {
     try {
       const dir = normalizeSubdir(r.inv_folder);
-      return { dir, reason: 'history', note: `以前的 ${folderCount} 张都在这里` };
+      if (r.inv_folder_root === null || placeable(ctx, roots, r.inv_folder_root, dir))
+        return { dir, root: r.inv_folder_root, reason: 'history', note: `以前的 ${folderCount} 张都在这里` };
     } catch {
       // 文件夹名不合法（不该发生）：按名字
     }
   }
   const name = albumFolderName(r.path);
   const sibling = rows.find((o) => o.path !== r.path && o.dir !== null && albumFolderName(o.path).toLowerCase() === name.toLowerCase());
-  if (sibling?.dir != null) return { dir: sibling.dir, reason: 'name', note: `和「${sibling.path}」放在一起` };
-  return { dir: name, reason: 'name', note: '按相册路径取的名字' };
+  if (sibling?.dir != null) return { dir: sibling.dir, root: sibling.dir_root, reason: 'name', note: `和「${sibling.path}」放在一起` };
+  return { dir: name, root: null, reason: 'name', note: '按相册路径取的名字' };
 }
 
 function fixedNote(r: AlbumRow): string {
   if (r.dir_reason === 'manual') return '你改的';
   if (r.dir_reason === 'history')
-    return r.inv_folder === r.dir && r.inv_folder_count ? `以前的 ${r.inv_folder_count} 张都在这里` : '跟着老图';
+    return r.inv_folder === r.dir && r.inv_folder_root === r.dir_root && r.inv_folder_count
+      ? `以前的 ${r.inv_folder_count} 张都在这里`
+      : '跟着老图';
   return '按相册路径取的名字';
 }
 
-function toAlbum(r: AlbumRow, rows: AlbumRow[]): DeviceAlbum {
+const joinDir = (...parts: string[]) => parts.filter(Boolean).join('/');
+
+/** 放到电脑上的哪里：相对「上传到」的接到「上传到」后面；放不了（没有能放图的图库文件夹、记下的图库文件夹不能用了）是 null */
+function placeOf(
+  ctx: SqliteContext,
+  roots: Map<number, string>,
+  target: UploadTarget,
+  dir: string,
+  root: number | null,
+): DeviceAlbum['place'] {
+  if (root === null) {
+    if (target.rootId === null || target.rootPath === null) return null;
+    return { rootId: target.rootId, rootPath: target.rootPath, dir: joinDir(target.dir, dir), inTarget: true };
+  }
+  if (!placeable(ctx, roots, root, dir)) return null;
+  const inTarget =
+    target.rootId === String(root) &&
+    (!target.dir || dir.toLowerCase() === target.dir.toLowerCase() || dir.toLowerCase().startsWith(`${target.dir.toLowerCase()}/`));
+  return { rootId: String(root), rootPath: roots.get(root)!, dir, inTarget };
+}
+
+function toAlbum(ctx: SqliteContext, roots: Map<number, string>, target: UploadTarget, r: AlbumRow, rows: AlbumRow[]): DeviceAlbum {
   const fixed = r.dir !== null && r.dir_reason !== null;
-  const auto = fixed ? null : autoDir(r, rows);
+  const auto = fixed ? null : autoDir(ctx, roots, r, rows);
+  const dir = auto ? auto.dir : (r.dir as string);
+  const root = auto ? auto.root : r.dir_root;
+  const place = placeOf(ctx, roots, target, dir, root);
+  const now = ctx.clock();
   return {
     path: r.path,
     name: r.name,
@@ -178,15 +308,20 @@ function toAlbum(r: AlbumRow, rows: AlbumRow[]): DeviceAlbum {
             new: r.inv_new ?? 0,
             newBytes: r.inv_new_bytes ?? 0,
             folder: r.inv_folder,
+            folderRoot: r.inv_folder_root === null ? null : String(r.inv_folder_root),
             folderCount: r.inv_folder_count ?? 0,
             at: r.inventoried_at,
           },
     sync: r.sync === 1,
-    dir: auto ? auto.dir : (r.dir as string),
+    category: albumCategory(r.path),
+    // 在「上传到」里的相对「上传到」（和以前一样）；外面的相对它的图库文件夹
+    dir: root === null || !place?.inTarget || !target.dir ? dir : dir.length > target.dir.length ? dir.slice(target.dir.length + 1) : '',
+    place,
     dirReason: auto ? auto.reason : (r.dir_reason as AlbumDirReason),
     dirFixed: fixed,
     dirNote: auto ? auto.note : fixedNote(r),
-    suggested: suggests(r),
+    suggested: suggests(r, now),
+    hint: hintOf(r, now),
     pending: r.pending,
     rejected: r.rejected,
     syncedAt: r.synced_at,
@@ -197,6 +332,10 @@ function syncRow(ctx: SqliteContext, deviceId: string): SyncRow {
   ctx.db.prepare('INSERT OR IGNORE INTO device_sync (device_id) VALUES (?)').run(deviceId);
   return ctx.db.prepare('SELECT * FROM device_sync WHERE device_id = ?').get(deviceId) as SyncRow;
 }
+
+/** 电脑上点了「让手机盘点」、手机还没盘点 */
+const inventoryPending = (s: SyncRow) =>
+  s.inventory_requested_at !== null && (s.inventoried_at === null || s.inventoried_at < s.inventory_requested_at);
 
 function stateOf(ctx: SqliteContext, s: SyncRow): AlbumSyncState {
   // App 被系统杀掉了，「正在同步」就一直停在那：太久没报就不算在跑了
@@ -210,6 +349,7 @@ function stateOf(ctx: SqliteContext, s: SyncRow): AlbumSyncState {
     summaryAt: s.summary_at,
     reportedAt: s.reported_at,
     inventoriedAt: s.inventoried_at,
+    inventoryRequestedAt: inventoryPending(s) ? s.inventory_requested_at : null,
     syncedAt: s.synced_at,
   };
 }
@@ -218,14 +358,16 @@ function stateOf(ctx: SqliteContext, s: SyncRow): AlbumSyncState {
 export function albumInfo(ctx: SqliteContext, device: Device): AlbumSyncInfo {
   const rows = rowsOf(ctx, device.id);
   const s = syncRow(ctx, device.id);
+  const target = uploadTarget(ctx, device);
+  const roots = placeRoots(ctx);
   return {
     deviceId: device.id,
     deviceName: device.name,
-    target: uploadTarget(ctx, device),
+    target,
     wifiOnly: s.wifi_only === 1,
     chargingOnly: s.charging_only === 1,
     state: stateOf(ctx, s),
-    albums: rows.map((r) => toAlbum(r, rows)),
+    albums: rows.map((r) => toAlbum(ctx, roots, target, r, rows)),
   };
 }
 
@@ -242,6 +384,7 @@ export function albumConfig(ctx: SqliteContext, deviceId: string): AlbumSyncConf
     wifiOnly: s.wifi_only === 1,
     chargingOnly: s.charging_only === 1,
     albums: rows.map((r) => ({ path: r.path, sync: r.sync === 1 })),
+    inventory: inventoryPending(s),
   };
 }
 
@@ -260,6 +403,8 @@ export interface AlbumReport {
       new: number;
       newBytes: number;
       folder: string | null;
+      /** folder 在哪个图库文件夹里（App 0.8.0 起）；不给是相对「上传到」 */
+      folderRoot?: string | null;
       folderCount: number;
     };
     pending?: number;
@@ -283,9 +428,19 @@ export function reportAlbums(ctx: SqliteContext, deviceId: string, input: AlbumR
     );
     const inventory = ctx.db.prepare(
       `UPDATE device_albums SET inv_total = ?, inv_have = ?, inv_in_target = ?, inv_deleted = ?, inv_new = ?, inv_new_bytes = ?,
-         inv_folder = ?, inv_folder_count = ?, inventoried_at = ? WHERE device_id = ? AND path = ?`,
+         inv_folder = ?, inv_folder_root = ?, inv_folder_count = ?, inventoried_at = ? WHERE device_id = ? AND path = ?`,
     );
     const pending = ctx.db.prepare('UPDATE device_albums SET pending = ?, rejected = ?, synced_at = ? WHERE device_id = ? AND path = ?');
+    const scopes = ctx.db.prepare('SELECT scopes FROM devices WHERE id = ?').pluck().get(deviceId) as string | undefined;
+    const seesLibrary = !!scopes && (JSON.parse(scopes) as string[]).includes('read');
+    // 这个文件夹（不含子文件夹）里有在图库里的图；'' 是图库文件夹本身
+    const hasImages = ctx.db.prepare(
+      `SELECT 1 FROM images i JOIN library_roots r ON r.id = i.root_id WHERE i.root_id = @root AND ${VISIBLE}
+         AND (CASE WHEN @folder = '' THEN instr(i.rel_path, '/') = 0
+              ELSE lower(substr(i.rel_path, 1, length(@folder) + 1)) = lower(@folder || '/')
+                AND instr(substr(i.rel_path, length(@folder) + 2), '/') = 0 END)
+       LIMIT 1`,
+    );
     const paths: string[] = [];
     let inventoried = false;
     let synced = false;
@@ -302,6 +457,14 @@ export function reportAlbums(ctx: SqliteContext, deviceId: string, input: AlbumR
           } catch {
             folder = null;
           }
+        // 看整个图库的（App 0.8.0 起）：图库文件夹的 id。只认看得到图库的设备报的、而且那个文件夹里真有图
+        // （新图会跟着放过去：设备不能借此把图放到图库里随便一个地方）
+        const root = i.folderRoot == null ? null : Number(i.folderRoot);
+        const folderRoot =
+          root !== null && Number.isSafeInteger(root) && root > 0 && seesLibrary && folder !== null && hasImages.get({ root, folder })
+            ? root
+            : null;
+        if (i.folderRoot != null && folderRoot === null) folder = null;
         inventory.run(
           i.total,
           i.have,
@@ -310,6 +473,7 @@ export function reportAlbums(ctx: SqliteContext, deviceId: string, input: AlbumR
           i.new,
           i.newBytes,
           folder,
+          folder === null ? null : folderRoot,
           folder === null ? 0 : i.folderCount,
           at,
           deviceId,
@@ -360,29 +524,41 @@ export interface AlbumChanges {
   albums: { path: string; sync?: boolean; dir?: string | null }[];
   wifiOnly?: boolean;
   chargingOnly?: boolean;
+  /** 电脑上「让手机盘点」 */
+  requestInventory?: boolean;
 }
 
 /**
- * 改同步设置。打开同步时新图放到哪定下来（autoDir）；dir 给字符串是用户改的，给 null 恢复自动（同步开着就马上重新定）。
- * 改的文件夹不能在「按漫画导入」的范围里。返回改了几个相册
+ * 改同步设置。打开同步时新图放到哪定下来（autoDir）；dir 给字符串是用户改的（相对「上传到」），给 null 恢复自动
+ * （同步开着就马上重新定）。改的文件夹不能在「按漫画导入」的范围里。requestInventory：App 下次和电脑说话时盘点。
+ * 返回改了几个相册
  */
-export function setAlbums(ctx: SqliteContext, device: Device, input: AlbumChanges): { enabled: number; disabled: number; moved: number } {
+export function setAlbums(
+  ctx: SqliteContext,
+  device: Device,
+  input: AlbumChanges,
+): { enabled: number; disabled: number; moved: number; requested: boolean } {
   const target = uploadTarget(ctx, device);
-  const counts = { enabled: 0, disabled: 0, moved: 0 };
+  const roots = placeRoots(ctx);
+  const counts = { enabled: 0, disabled: 0, moved: 0, requested: false };
   ctx.db.transaction(() => {
     syncRow(ctx, device.id);
+    if (input.requestInventory) {
+      ctx.db.prepare('UPDATE device_sync SET inventory_requested_at = ? WHERE device_id = ?').run(now(ctx), device.id);
+      counts.requested = true;
+    }
     if (input.wifiOnly !== undefined)
       ctx.db.prepare('UPDATE device_sync SET wifi_only = ? WHERE device_id = ?').run(input.wifiOnly ? 1 : 0, device.id);
     if (input.chargingOnly !== undefined)
       ctx.db.prepare('UPDATE device_sync SET charging_only = ? WHERE device_id = ?').run(input.chargingOnly ? 1 : 0, device.id);
-    const fix = ctx.db.prepare('UPDATE device_albums SET dir = ?, dir_reason = ? WHERE device_id = ? AND path = ?');
+    const fix = ctx.db.prepare('UPDATE device_albums SET dir = ?, dir_root = ?, dir_reason = ? WHERE device_id = ? AND path = ?');
     // 先改文件夹、再开关：同一次里打开好几个同名的相册，后面的跟着前面定下来的
     for (const a of input.albums) {
       const p = normalizeAlbumPath(a.path);
       const row = ctx.db.prepare('SELECT * FROM device_albums WHERE device_id = ? AND path = ?').get(device.id, p) as AlbumRow | undefined;
       if (!row) throw new NotFoundError(`相册「${p}」`);
       if (a.dir !== undefined) {
-        if (a.dir === null) fix.run(null, null, device.id, p);
+        if (a.dir === null) fix.run(null, null, null, device.id, p);
         else {
           const dir = normalizeSubdir(a.dir);
           if (
@@ -390,7 +566,7 @@ export function setAlbums(ctx: SqliteContext, device: Device, input: AlbumChange
             ComicAreas.load(ctx.db).of(Number(target.rootId), [target.dir, dir, 'x.jpg'].filter(Boolean).join('/'))
           )
             throw new BadRequestError(`「${dir}」在「按漫画导入」的范围里，传上来的图会被当成漫画页，换一个文件夹`);
-          fix.run(dir, 'manual', device.id, p);
+          fix.run(dir, null, 'manual', device.id, p);
         }
         counts.moved++;
       }
@@ -405,23 +581,36 @@ export function setAlbums(ctx: SqliteContext, device: Device, input: AlbumChange
       const rows = rowsOf(ctx, device.id);
       const open = rows.find((r) => r.sync === 1 && (r.dir === null || r.dir_reason === null));
       if (!open) break;
-      const auto = autoDir(open, rows);
-      fix.run(auto.dir, auto.reason, device.id, open.path);
+      const auto = autoDir(ctx, roots, open, rows);
+      fix.run(auto.dir, auto.root, auto.reason, device.id, open.path);
     }
   })();
   return counts;
 }
 
-/** 这个相册传上来的图放到「上传到」下的哪个文件夹；还没定下来（没打开同步就传了）的现在定下来 */
-export function albumDir(ctx: SqliteContext, deviceId: string, albumPath: string): string {
+/**
+ * 这个相册传上来的图放到哪个图库文件夹的哪个文件夹；还没定下来（没打开同步就传了）的现在定下来。
+ * 跟着老图定在「上传到」外面的，那个图库文件夹不能用了（停用、移除、改成按漫画导入）：这次放到「上传到」下按名字取的文件夹
+ * （不改定下来的，图库文件夹回来了照旧）。没有能放图的图库文件夹是 null
+ */
+export function albumPlace(ctx: SqliteContext, device: Device, albumPath: string): { rootId: number; dir: string } | null {
   const p = normalizeAlbumPath(albumPath);
-  const rows = rowsOf(ctx, deviceId);
+  const target = uploadTarget(ctx, device);
+  const roots = placeRoots(ctx);
+  const inTarget = (dir: string) => (target.rootId === null ? null : { rootId: Number(target.rootId), dir: joinDir(target.dir, dir) });
+  const rows = rowsOf(ctx, device.id);
   const row = rows.find((r) => r.path === p);
-  if (row?.dir != null && row.dir_reason !== null) return row.dir;
-  if (!row) return albumFolderName(p);
-  const auto = autoDir(row, rows);
-  ctx.db
-    .prepare('UPDATE device_albums SET dir = ?, dir_reason = ? WHERE device_id = ? AND path = ?')
-    .run(auto.dir, auto.reason, deviceId, p);
-  return auto.dir;
+  if (!row) return inTarget(albumFolderName(p));
+  let dir = row.dir;
+  let root = row.dir_root;
+  if (dir === null || row.dir_reason === null) {
+    const auto = autoDir(ctx, roots, row, rows);
+    ctx.db
+      .prepare('UPDATE device_albums SET dir = ?, dir_root = ?, dir_reason = ? WHERE device_id = ? AND path = ?')
+      .run(auto.dir, auto.root, auto.reason, device.id, p);
+    dir = auto.dir;
+    root = auto.root;
+  }
+  if (root === null) return inTarget(dir);
+  return placeable(ctx, roots, root, dir) ? { rootId: root, dir } : inTarget(albumFolderName(p));
 }

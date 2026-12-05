@@ -9,6 +9,7 @@ import { Button, SectionTitle, Skeleton, Spinner } from '@/components/ui';
 import { api } from '@/lib/api';
 import { formatDimensions } from '@/lib/format';
 import { useHotkey } from '@/lib/hotkeys';
+import { useAiPlugin } from '@/lib/plugins';
 import { useCharacter, useImage, useWorks } from '@/lib/queries';
 import { dayKey, daySeed } from '@/lib/random';
 import { useLightbox, usePrefs } from '@/lib/stores';
@@ -25,12 +26,15 @@ const SITE: Record<string, string> = { pixiv: 'pixiv', twitter: 'X', danbooru: '
 /** 抽图的先后：收藏 → 认出角色的 → 全部 */
 const TIERS: ListImagesQuery[] = [{ favorite: true }, { status: 'recognized' }, {}];
 
-/** 抽图的查询：DailyPlate 自己和首页的提前抽（usePrefetchDailyPlate）用同一份，查询键才对得上 */
-const dailyPlateQuery = (seed: number, blur: boolean) =>
+/**
+ * 抽图的查询：DailyPlate 自己和首页的提前抽（usePrefetchDailyPlate）用同一份，查询键才对得上。
+ * noAi：「AI 图」插件的「今日一枚不抽 AI 图」（docs/plugins.md 12.13）
+ */
+const dailyPlateQuery = (seed: number, blur: boolean, noAi: boolean) =>
   queryOptions({
-    queryKey: ['images', 'daily', seed, blur] as const,
+    queryKey: ['images', 'daily', seed, blur, noAi] as const,
     queryFn: async (): Promise<ImageItem | null> => {
-      const base: ListImagesQuery = { kind: ['illustration'], sort: 'random', seed, limit: 1, ...showcaseQuery(blur) };
+      const base: ListImagesQuery = { kind: ['illustration'], sort: 'random', seed, limit: 1, ...showcaseQuery(blur), ...(noAi && { ai: false }) };
       for (const extra of TIERS) {
         const page = await api.images({ ...base, ...extra });
         if (page.items[0]) return page.items[0];
@@ -56,17 +60,19 @@ export function usePrefetchDailyPlate() {
   const client = useQueryClient();
   const { seed } = useDailySeed();
   const blur = usePrefs((s) => s.blurSensitive);
+  const noAi = useAiPlugin().excludeDaily;
   const [expected] = useState(lastPlate.get);
   useEffect(() => {
-    if (expected) void client.prefetchQuery(dailyPlateQuery(seed, blur));
-  }, [client, seed, blur, expected]);
+    if (expected) void client.prefetchQuery(dailyPlateQuery(seed, blur, noAi));
+  }, [client, seed, blur, noAi, expected]);
 }
 
 export function DailyPlate() {
   const { seed, next } = useDailySeed();
   const blur = usePrefs((s) => s.blurSensitive);
+  const noAi = useAiPlugin().excludeDaily;
   // 换一张时先留着上一张，不闪回占位
-  const plate = useQuery({ ...dailyPlateQuery(seed, blur), placeholderData: keepPreviousData });
+  const plate = useQuery({ ...dailyPlateQuery(seed, blur, noAi), placeholderData: keepPreviousData });
   useHotkey('r', next);
 
   const img = plate.data;

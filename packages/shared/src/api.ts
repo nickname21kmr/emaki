@@ -78,8 +78,12 @@ export interface ImportImagesBody {
   rootId: ID;
   /** Relative destination folder; empty string means the root itself. */
   dir: string;
-  /** modifiedAt：入库后的文件改成这个修改时间（手机上传保留手机上的时间，docs/mobile.md 5.4）；不给就是复制时的时间 */
-  files: { path: string; fileName?: string; modifiedAt?: string }[];
+  /**
+   * modifiedAt：入库后的文件改成这个修改时间（手机上传保留手机上的时间，docs/mobile.md 5.4）；不给就是复制时的时间。
+   * copies：这份内容在一起放进来的这一组（一个 Pixiv 作品的各页）里出现几次，图库里已经有这么多份就算已经有了；不给是 1（有一份就算）。
+   * 插件整个作品一起放进来时由宿主算（services/plugins/runtime/host.ts，domain/library/import.ts 的 pageCopies）
+   */
+  files: { path: string; fileName?: string; modifiedAt?: string; copies?: number }[];
   /** Only set when the user wants to keep both versions of a same-named file. */
   keepBoth?: boolean;
 }
@@ -140,6 +144,8 @@ export interface LibrarySummary {
     animated: number;
     /** 归为原创的 */
     original: number;
+    /** AI 图（插画里的；「AI 图」插件停用时是 0，docs/plugins.md 12.13） */
+    ai: number;
     /** 总体积（字节） */
     bytes: number;
     /** 平均每张的体积；没有图时 null */
@@ -308,6 +314,8 @@ export interface ListImagesQuery extends PageQuery {
   favorite?: boolean;
   /** true = 用户归为原创的图；false = 没归为原创的 */
   original?: boolean;
+  /** 「AI 图」插件启用时：true = 只看 AI 图，false = 不看 AI 图；插件停用时不管它 */
+  ai?: boolean;
   /** 内容类型；不传或 'all' = 全部类型 */
   kind?: ContentKind[] | 'all';
   /** 是否动图（D5，和类型是两个维度）：true = 只看动图，false = 只看静态图；不传 = 都要 */
@@ -369,6 +377,8 @@ export type BulkImageAction =
   | { type: 'shelve'; value: boolean }
   /** 归为原创（true）/ 移出原创（false）：挂到「原创」作品、离开未识别 */
   | { type: 'original'; value: boolean }
+  /** 「AI 图」插件：标成 AI（true）/ 不是 AI（false）/ 恢复自动判断（'auto'） */
+  | { type: 'ai'; value: boolean | 'auto' }
   /**
    * 手动改画师：add 加上、remove 去掉、set 换成这几位（空 = 没有画师）。artists 是标签（Artist.tag / ImageArtist.tags）
    * 或新名字（服务端规范成小写、空格换下划线）。改过的图之后识别不再动它
@@ -687,8 +697,9 @@ export type ListUnrecognizedResponse = Page<UnrecognizedItem> & {
 
 /**
  * 「没认出」里的画面主题（T27 补充），顺序就是目次顺序。一图一组，见 services/classify/theme.ts。
+ * ai 是「AI 图」插件（docs/plugins.md 12.13）的一组：插件停用时没有图归进来，网页也不画
  */
-export const UNRECOGNIZED_THEMES = ['legs', 'chest', 'nsfw', 'swim', 'kemono', 'costume', 'multi', 'other', 'comic', 'odd'] as const;
+export const UNRECOGNIZED_THEMES = ['legs', 'chest', 'nsfw', 'swim', 'kemono', 'costume', 'multi', 'other', 'comic', 'odd', 'ai'] as const;
 export type UnrecognizedTheme = (typeof UNRECOGNIZED_THEMES)[number];
 
 /**

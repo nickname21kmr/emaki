@@ -166,6 +166,7 @@ describe('一次提交让哪些缓存失效', () => {
     expect([...narrowed].sort()).toEqual(
       [
         'catalog.characterSeen',
+        'curation.aiChanged',
         'curation.autoOriginalChanged',
         'curation.charactersChanged',
         'curation.favoriteChanged',

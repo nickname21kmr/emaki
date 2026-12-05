@@ -106,6 +106,9 @@ const RULES: Record<ChangeType, Rule> = {
   'curation.charactersChanged': { derived: 'links', unrecognized: true, tagCounts: false, keep: [] },
   'curation.originalChanged': { derived: 'original', unrecognized: true, tagCounts: false, keep: [] },
   'curation.autoOriginalChanged': { derived: 'original', unrecognized: true, tagCounts: false, keep: [] },
+  // AI 标记（「AI 图」插件，docs/plugins.md 12.13）：不影响认角色，角色和作品的张数不变；未识别「没认出」的 AI 一组、
+  // 汇总里的 AI 张数（summary）、带 AI 筛选的总数会变
+  'curation.aiChanged': { derived: 'keep', unrecognized: true, tagCounts: false, keep: [key('counts', 'kinds'), countsWithout('"ai"'), ...NAME_LOOKUPS] },
   // 否决不进角色、作品的张数（用户去掉角色时和 charactersChanged 一起声明）；建议少了，未识别的分段会变
   'curation.vetoesChanged': { derived: 'keep', unrecognized: true, tagCounts: false, keep: [] },
 

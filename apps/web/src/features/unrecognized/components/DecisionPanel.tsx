@@ -94,10 +94,10 @@ export function DecisionPanel({
                   name={s.name}
                   workName={s.workName}
                   value={s.score}
-                  valueLabel={s.source !== 'pixiv' && s.score > 0 ? formatConfidence(s.score).slice(0, -1) : s.source === 'pixiv' ? suggestionEvidence(s).value : null}
-                  valueUnit={s.source !== 'pixiv' && s.score > 0 ? '%' : undefined}
+                  valueLabel={s.source === 'tagger' && s.score > 0 ? formatConfidence(s.score).slice(0, -1) : s.source !== 'tagger' ? suggestionEvidence(s).value : null}
+                  valueUnit={s.source === 'tagger' && s.score > 0 ? '%' : undefined}
                   sourceLabel={suggestionEvidence(s).source}
-                  bar={s.source !== 'pixiv'}
+                  bar={s.source === 'tagger'}
                   isNew={!s.characterId}
                   title={`${s.danbooruTag} · 按 ${i + 1} 采纳`}
                   onPick={() => triage.acceptSuggestion(s)}

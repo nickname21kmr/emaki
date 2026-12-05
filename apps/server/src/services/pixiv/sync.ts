@@ -12,7 +12,7 @@ import type { CharacterCatalog } from '../../domain/catalog/characterCatalog.ts'
 import type { CopyrightSource } from '../catalog/copyrights.ts';
 import { DanbooruError } from '../danbooru/client.ts';
 import { hasOriginalTag, PixivAccessError, PixivClient, PixivPostError } from './client.ts';
-import { createPixivMatcher, type PixivMatcher } from './match.ts';
+import { createPixivMatcher, mentionedCandidate, type PixivMatcher } from './match.ts';
 import type { PixivDiscover } from './discovery.ts';
 import { recordChange, type PixivPayload } from '../../datasource/sqlite/changeLog.ts';
 import {
@@ -21,6 +21,8 @@ import {
   clearPendingPixivCache as clearPendingCache,
   completePixivCheck,
   markPixivPostUnavailable,
+  corroboratedCandidate,
+  PIXIV_ELIGIBLE,
   PIXIV_ELIGIBLE_BASE,
   PIXIV_PENDING,
   pixivCandidates,
@@ -115,6 +117,10 @@ export async function syncPixivCharacters(
   const selectCurrent = db.prepare(`SELECT i.id,i.sha256 FROM v_counted_images i WHERE ${pending} AND i.source_post_id=@postId${scope}`);
   const current = (postId: string) => selectCurrent.all({ ...scopeParams, postId }) as { id: number; sha256: string }[];
   const liveCustom = db.prepare('SELECT 1 FROM characters WHERE id=? AND danbooru_tag IS NULL');
+  // 这个投稿以前查过、只给了候选的页（同一作品里印证上了时一起换成新证据：分批下载时，前面的页查的时候后面的页还没认出来）
+  const selectSuggested = db.prepare(`SELECT i.id,i.sha256 FROM v_counted_images i WHERE ${PIXIV_ELIGIBLE} AND i.source_post_id=?
+    AND EXISTS (SELECT 1 FROM pixiv_character_checks p WHERE p.image_id=i.id AND p.post_id=i.source_post_id AND p.sha256=i.sha256
+      AND p.checked_at IS NOT NULL AND p.result='suggested')`);
   // 这一轮自动加的（反应 reevaluateAuto 按 Pixiv 证据加的）：这张图上依据 Pixiv、在这一轮开始之后加的
   const roundLinks = db.prepare(`SELECT image_id, character_id, added_at FROM image_characters
     WHERE image_id IN (SELECT value FROM json_each(@ids)) AND decision='auto' AND evidence_provider='pixiv' AND added_at >= @since`);
@@ -122,7 +128,7 @@ export async function syncPixivCharacters(
     AND original_decision='auto' AND original_evidence_provider='pixiv' AND original_at >= @since`);
   const autoOriginal = db.prepare("SELECT 1 FROM images WHERE id=? AND original_decision='auto' AND original_evidence_provider='pixiv'");
   // 这一轮自动加的关联和原创标记：结束（包括让出、出错）时记成一条「自动改动」，设置里能撤回
-  const round: Required<PixivPayload> = { links: [], originals: [], correctedOriginals: [] };
+  const round: Required<Omit<PixivPayload, 'provider'>> = { links: [], originals: [], correctedOriginals: [] };
   try {
   for (let n = 0; n < posts.length; n++) {
     job.signal.throwIfAborted();
@@ -131,8 +137,11 @@ export async function syncPixivCharacters(
     if (options.recheckCached && !artwork) { job.advance(1, summary()); continue; }
     if (artwork) await yieldToEventLoop(undefined, { signal: job.signal });
     // 旧缓存先按新规则复用；只有缺译名且可能确认身份时，才按投稿补取一次。
-    const fetchArtwork = !artwork || (!options.recheckCached && !artwork.englishTagsRequested
-      && matcher(makeCatalog().catalog.verificationRevision)(artwork, true).needsEnglishTranslation);
+    // 只给了候选、同一作品里也印证不上的：以前的缓存没有标题和说明，补取一次看里面写没写候选的全名
+    const pre = artwork && !options.recheckCached ? matcher(makeCatalog().catalog.verificationRevision)(artwork, true) : undefined;
+    const fetchArtwork = !artwork || (!!pre && (
+      (!artwork.englishTagsRequested && !!pre.needsEnglishTranslation)
+      || (!artwork.detailsRequested && !pre.automatic && !pre.original && pre.tags.length > 0 && !corroboratedCandidate(db, post.id, pre.tags))));
     if (fetchArtwork && requested && intervalMs) await sleep(intervalMs, undefined, { signal: job.signal });
     // 同道有更急的任务（扫描、缩略图、查重）：让出。放在间隔之后，续跑时第一个请求离上一个也隔够了；没查的行 checked_at 仍为空
     if (job.shouldYield()) { job.requeue(); return `${summary()}（已让出，稍后继续）`; }
@@ -154,7 +163,7 @@ export async function syncPixivCharacters(
         // 补译名时投稿若已下架，已有缓存仍能继续提供原来的标签。
         artwork = fetched ?? artwork;
         if (artwork) {
-          artwork = { ...artwork, englishTagsRequested: true };
+          artwork = { ...artwork, englishTagsRequested: true, detailsRequested: true };
           cacheArtwork(db, artwork, iso(ctx.clock()));
         }
       } else cached++;
@@ -210,13 +219,22 @@ export async function syncPixivCharacters(
     }
     const isOriginal = !!result.original;
     const noMatch = !result.tags.length && !isOriginal;
+    // 只给了候选的，看同一作品别的页认出来的是不是其中一个；再看标题、说明里是不是写了其中一个的全名
+    const corroborated = !result.automatic && !isOriginal
+      ? corroboratedCandidate(db, post.id, result.tags) ?? mentionedCandidate(match!, artwork, result.tags)
+      : null;
+    const confirmed = result.automatic || corroborated !== null;
     // 这轮 Pixiv 给的结论（证据层面的）：补跑据此决定重不重试
-    const outcome = isOriginal ? 'original' : noMatch ? 'unmatched' : result.automatic ? 'linked' : 'suggested';
+    const outcome = isOriginal ? 'original' : noMatch ? 'unmatched' : confirmed ? 'linked' : 'suggested';
     const since = iso(ctx.clock());
-    const candidates = pixivCandidates(db, result);
+    const candidates = pixivCandidates(db, result, corroborated);
     // 整体替换这几张图的 Pixiv 证据；关联、原创由反应 reevaluateAuto 决定（同一个事务）。job:pixiv-tags 弱刷新
     const rows = ctx.apply(() => {
       const rows = stillCurrent();
+      if (corroborated) {
+        const seen = new Set(rows.map((r) => r.id));
+        rows.push(...(selectSuggested.all(post.id) as { id: number; sha256: string }[]).filter((r) => !seen.has(r.id)));
+      }
       const wasAuto = new Set(rows.filter((r) => autoOriginal.get(r.id)).map((r) => r.id));
       replaceEvidence(ctx, null, 'pixiv', rows.map((r) => ({ imageId: r.id, at: since, original: isOriginal, characters: candidates })));
       for (const r of rows) completePixivCheck(db, r.id, since, outcome);
@@ -230,7 +248,7 @@ export async function syncPixivCharacters(
     linked += new Set(added.map((l) => l.image_id)).size;
     original += marked.length;
     correctedOriginal += rows.filter((r) => r.wasAuto && !autoOriginal.get(r.id)).length;
-    if (!result.automatic && result.tags.length && !isOriginal) suggested += rows.length;
+    if (!confirmed && result.tags.length && !isOriginal) suggested += rows.length;
     if (noMatch) unmatched++;
     job.advance(1, summary());
   }
@@ -241,7 +259,7 @@ export async function syncPixivCharacters(
 }
 
 /** 一轮 Pixiv 补充加了关联或原创标记就记一条，什么都没加不记 */
-function recordPixivRound(ctx: SqliteContext, round: Required<PixivPayload>): void {
+function recordPixivRound(ctx: SqliteContext, round: Required<Omit<PixivPayload, 'provider'>>): void {
   if (!round.links.length && !round.originals.length && !round.correctedOriginals.length) return;
   const images = new Set([...round.links, ...round.originals, ...round.correctedOriginals].map(row => row[0])).size;
   const chars = [...new Set(round.links.map((l) => l[1]))];

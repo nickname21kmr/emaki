@@ -36,6 +36,8 @@ export interface PixivPayload {
   originals: [number, number, string, number][];
   /** 迁移 035 之前的「复算时修正了原创标记」：[图, 原标记时间, 本次检查时间, 随原标记删除的作品（如果有）]。新的修正记在 auto-retract 里 */
   correctedOriginals?: [number, string, string, number | null][];
+  /** 关联依据的证据来源：不写是 Pixiv 投稿标签；danbooru = Danbooru 上的同一张图（services/pixiv/mirror.ts） */
+  provider?: 'danbooru';
 }
 
 /** 证据不再支持而撤回的自动决定（D2，reevaluateAuto 记的）：撤回之前的整行 */
@@ -229,11 +231,12 @@ export class ChangeLog {
   // ------------------------------------------------------------ Pixiv 补充
 
   /** 这轮加的、之后没被改过的 */
-  private pixivIntact(p: PixivPayload): Required<PixivPayload> {
-    // 这轮加的那条还在：同一对、同一个时间、还是 Pixiv 的自动关联（之后被用户改成手动的不算）
+  private pixivIntact(p: PixivPayload): Omit<Required<PixivPayload>, 'provider'> {
+    // 这轮加的那条还在：同一对、同一个时间、还是这个来源的自动关联（之后被用户改成手动的不算）
     const link = this.db.prepare(
-      "SELECT 1 FROM image_characters WHERE image_id = ? AND character_id = ? AND decision = 'auto' AND evidence_provider = 'pixiv' AND added_at = ?",
+      "SELECT 1 FROM image_characters WHERE image_id = ? AND character_id = ? AND decision = 'auto' AND evidence_provider = ? AND added_at = ?",
     );
+    const provider = p.provider ?? 'pixiv';
     // 这轮标的原创还在：同一个时间、还是自动的（之后用户手动改过的不算）
     const orig = this.db.prepare("SELECT 1 FROM images WHERE id = ? AND original_at = ? AND original_decision = 'auto'");
     const corrected = this.db.prepare(`SELECT 1 FROM images i JOIN pixiv_character_checks p ON p.image_id=i.id
@@ -241,7 +244,7 @@ export class ChangeLog {
         AND i.sha256=p.sha256 AND p.checked_at=?
         AND NOT EXISTS (SELECT 1 FROM image_characters c WHERE c.image_id=i.id AND c.decision='manual')`);
     return {
-      links: p.links.filter(([img, ch, at]) => link.get(img, ch, at)),
+      links: p.links.filter(([img, ch, at]) => link.get(img, ch, provider, at)),
       originals: p.originals.filter(([img, , at]) => orig.get(img, at)),
       correctedOriginals: (p.correctedOriginals ?? []).filter(([img, , checkedAt]) => corrected.get(img, checkedAt)),
     };
@@ -263,7 +266,7 @@ export class ChangeLog {
         this.ctx,
         u,
         links.map(([imageId, characterId]) => ({ imageId, characterId })),
-        { veto: true, at: now, only: (row) => row.decision === 'auto' && row.evidence_provider === 'pixiv' },
+        { veto: true, at: now, only: (row) => row.decision === 'auto' && row.evidence_provider === (p.provider ?? 'pixiv') },
       );
       // 去掉这轮标的原创：记成用户取消（D8：之后 Pixiv 的原创信号不会再把它标回来）
       setOriginal(this.ctx, u, origImgs, null);
@@ -272,7 +275,7 @@ export class ChangeLog {
       this.markReverted(u, r.id, now, null);
       const removed = [links.length && `${links.length} 个角色关联`, originals.length && `${originals.length} 张原创标记`].filter(Boolean).join('、');
       const parts = [removed && `去掉了${removed}`, correctedOriginals.length && `恢复 ${correctedOriginals.length} 张的原创标记`].filter(Boolean).join('，');
-      return { message: `已撤回 Pixiv 补充：${parts}（${all.length} 张图）` };
+      return { message: `已撤回 Pixiv 补充${p.provider === 'danbooru' ? '（Danbooru 同图）' : ''}：${parts}（${all.length} 张图）` };
     });
     return result;
   }

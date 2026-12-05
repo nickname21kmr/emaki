@@ -23,6 +23,8 @@ import { makeTmpDir } from '../helpers/tmp.ts';
 process.env.EMAKI_LOG_LEVEL = 'silent';
 
 const ID = 'pixiv-browser';
+/** 附带的这一版（导入记在「插件@版本」头上） */
+const VERSION = (JSON.parse(readFileSync(path.join(config.bundledPluginsDir, ID, 'emaki-plugin.json'), 'utf8')) as { version: string }).version;
 let ds: SqliteDataSource;
 let lib: string;
 let rootId: number;
@@ -371,7 +373,7 @@ describe('附带的 Pixiv 浏览', () => {
     await expectUgoira('33300003');
     // 导入记成插件；临时文件删掉了
     expect(ds.ctx.db.prepare("SELECT DISTINCT actor FROM command_log WHERE command = 'library.import'").pluck().all()).toEqual([
-      'plugin:pixiv-browser@0.6.2',
+      `plugin:pixiv-browser@${VERSION}`,
     ]);
     expect(readdirSync(ds.plugins.dataDir(ID))).not.toContain('dl');
     // 页面上标「已下载」
@@ -488,6 +490,56 @@ describe('附带的 Pixiv 浏览', () => {
     // 停用了就不发
     await call('plugins.setEnabled', { id: ID, enabled: false });
     expect(await ds.registry.query('plugins.sites', {})).toEqual([]);
+  });
+
+  it('按给的顺序一个一个下、一个一个入库（页面上选的先后），不是一起扔进去随便下', async () => {
+    await enable();
+    await call('pixiv-browser.ranking', { mode: 'daily' });
+    const r = await call<{ jobId: string }>('pixiv-browser.download', {
+      works: [
+        { id: '55500005', title: '第一个点的', urls: ['https://i.pximg.net/img-original/img/55500005_p0.png', 'https://i.pximg.net/img-original/img/55500005_p1.png'] },
+        { id: '22200002' },
+        { id: '11100001' },
+      ],
+    });
+    const job = await until(() => ['done', 'failed'].includes(ds.ctx.jobs.get(r.jobId)!.status) && ds.ctx.jobs.get(r.jobId)!, '下载完');
+    expect(job).toMatchObject({ status: 'done', message: '下载完了 3 个作品，新加 5 张' });
+    // 原图按这个顺序去取，图库里按这个顺序入库（images 的 id 越大越晚）
+    const fetched = requests.map((x) => /img-original\/img\/(\d+_p\d+)/.exec(x.url)?.[1]).filter(Boolean);
+    expect(fetched).toEqual(['55500005_p0', '55500005_p1', '22200002_p0', '11100001_p0', '11100001_p1']);
+    expect(ds.ctx.db.prepare('SELECT file_name FROM images ORDER BY id').pluck().all()).toEqual([
+      '55500005_p0.png',
+      '55500005_p1.png',
+      '22200002_p0.png',
+      '11100001_p0.png',
+      '11100001_p1.png',
+    ]);
+  });
+
+  it('多张的作品只下其中几张（pages，从 0 数）：文件名按它在作品里的页码，一共几页照样记全部，「已下载」是 1/2；页码不在作品里的算失败', async () => {
+    await enable();
+    await call('pixiv-browser.ranking', { mode: 'daily' });
+    const done = async (r: { jobId: string }) => until(() => ['done', 'failed'].includes(ds.ctx.jobs.get(r.jobId)!.status) && ds.ctx.jobs.get(r.jobId)!, '下载完');
+    // App 里：页面查好了全部页的原图地址，只勾了第 2 张
+    const a = await call<{ jobId: string; message: string }>('pixiv-browser.download', {
+      works: [{ id: '55500005', title: '站内选的', urls: ['https://i.pximg.net/img-original/img/55500005_p0.png', 'https://i.pximg.net/img-original/img/55500005_p1.png'], pages: [1] }],
+    });
+    expect(a.message).toMatch(/已开始下载「站内选的」的 1 张/);
+    expect(await done(a)).toMatchObject({ status: 'done', message: '下载完了 1 个作品，新加 1 张' });
+    expect(requests.some((x) => x.url.endsWith('55500005_p0.png'))).toBe(false);
+    // 电脑上「作品」里勾的：只给 id，插件自己查每一页
+    const b = await call<{ jobId: string; message: string }>('pixiv-browser.download', { works: [{ id: '11100001', pages: [1, 1] }] });
+    expect(b.message).toMatch(/已开始下载「两张的」的 1 张/);
+    expect(await done(b)).toMatchObject({ status: 'done', message: '下载完了 1 个作品，新加 1 张' });
+    expect(readdirSync(path.join(lib, '下载图片', 'Pixiv')).sort()).toEqual(['11100001_p1.png', '55500005_p1.png']);
+    expect(await call('pixiv-browser.status', { ids: ['11100001', '55500005'] })).toMatchObject({
+      downloaded: [],
+      works: { '11100001': { have: 1, pages: 2 }, '55500005': { have: 1, pages: 2 } },
+    });
+    // 页码超出了：这个作品算失败，不下别的页
+    const c = await call<{ jobId: string }>('pixiv-browser.download', { works: [{ id: '11100001', pages: [5] }] });
+    expect(await done(c)).toMatchObject({ status: 'failed', message: expect.stringContaining('作品只有 2 张，没有选的那几张') });
+    expect(readdirSync(path.join(lib, '下载图片', 'Pixiv')).sort()).toEqual(['11100001_p1.png', '55500005_p1.png']);
   });
 
   it('一张断了只重试这一张（最多 3 次）：连接中途断了、5xx 再试，作品照样下全；403 不再试', async () => {

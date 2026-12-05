@@ -41,7 +41,12 @@ data class CheckHit(
     val deleted: Boolean = false,
     /** 那张图在这台设备的「上传到」里：所在的文件夹（相对「上传到」）；不在里面是 null */
     val dir: String? = null,
+    /** 那张图在图库里的位置（电脑 2026-12 起，只告诉有「看图库」权限的设备）；没有是 null */
+    val place: LibraryPlace? = null,
 )
+
+/** 图库里的一个文件夹：哪个图库文件夹（id）里的哪个文件夹（相对它，'' 是它本身） */
+data class LibraryPlace(val rootId: String, val folder: String)
 
 data class BeginRequest(
     val batchId: String,

@@ -47,7 +47,7 @@ export function SendToComputerTip() {
     <div className="mt-3 flex animate-fade-in items-center gap-3 rounded-[10px] bg-sunken/70 px-3.5 py-2 text-[12.5px] text-fg-muted">
       <MonitorUp className="size-4 shrink-0 text-shu-fg" />
       <span className="flex-1">
-        在这台设备上下载、保存的图可以自动传到电脑：点右上角的「传到电脑」，盘点一下相册，按建议打开同步，以后打开 App 就会同步。
+        在这台设备上下载、保存的图可以自动传到电脑：点右上角的「传到电脑」，按建议打开同步，以后打开 App 就会同步。
       </span>
       <button
         type="button"

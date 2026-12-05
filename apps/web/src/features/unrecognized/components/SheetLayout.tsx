@@ -18,10 +18,11 @@ import { formatCount } from '@/lib/format';
 import { KIND_HINT, KIND_LABEL } from '@/lib/kinds';
 import { useHotkey } from '@/lib/hotkeys';
 import { type UnrecognizedParams } from '@/lib/queries';
+import { useAiPlugin } from '@/lib/plugins';
 import { NewCharacterDialog } from '@/features/characters/overview/NewCharacterDialog';
 import { usePriorityKeys, useTriageKeysEnabled } from '../hooks';
 import { useSheet } from '../useSheet';
-import { CJK_NO, ORDER_NOTE, PRECEDENCE_NOTE, THEME_META } from '../themes';
+import { CJK_NO, ORDER_NOTE, precedenceNote, THEME_META } from '../themes';
 import type { UnrecognizedParamsApi } from '../useUnrecognizedParams';
 import { PanelShell, SessionNote } from './DecisionPanel';
 import { FreshButton } from './FreshButton';
@@ -38,15 +39,22 @@ export type SheetMode = 'unsure' | 'shelved' | 'annex';
  */
 export function SheetLayout({ mode, p, summary }: { mode: SheetMode; p: UnrecognizedParamsApi; summary?: UnrecognizedSummary }) {
   const annexOn = useCanVisit()('/annex');
+  // 「AI 图」一组只在插件启用时画（docs/plugins.md 12.13）
+  const aiOn = useAiPlugin().on;
   const navigate = useNavigate();
   const entries: IndexEntry[] | null = useMemo(() => {
     if (!summary) return null;
     if (mode === 'unsure')
-      return UNRECOGNIZED_THEMES.map((t) => ({ key: t, label: THEME_META[t].label, hint: THEME_META[t].hint, count: summary.art.themes[t] }));
+      return UNRECOGNIZED_THEMES.filter((t) => aiOn || t !== 'ai').map((t) => ({
+        key: t,
+        label: THEME_META[t].label,
+        hint: THEME_META[t].hint,
+        count: summary.art.themes[t],
+      }));
     if (mode === 'annex')
       return UNRECOGNIZED_ANNEX_KINDS.map((k) => ({ key: k, label: KIND_LABEL[k], hint: KIND_HINT[k], count: summary.annex.kinds[k] }));
     return null;
-  }, [mode, summary]);
+  }, [mode, summary, aiOn]);
   const active = mode === 'unsure' ? p.theme : mode === 'annex' ? p.kind : undefined;
   const pickEntry = (key: string) => (mode === 'unsure' ? p.setTheme(key as UnrecognizedTheme) : p.setKind(key as UnrecognizedAnnexKind));
 
@@ -237,6 +245,7 @@ function GroupNotePanel({
   onAnnex?: () => void;
 }) {
   const meta = theme ? THEME_META[theme] : null;
+  const aiOn = useAiPlugin().on;
   return (
     <PanelShell footer={<SessionNote count={0} idle="悬停勾选 · Ctrl+A 全选已加载 · [ ] 换组" touchIdle="长按一张进入多选，再点按勾选" />}>
       {mode !== 'shelved' && no >= 0 && (
@@ -260,7 +269,7 @@ function GroupNotePanel({
         ) : (
           <>
             <p className="text-[12.5px] leading-relaxed text-fg-muted">{meta?.rule}</p>
-            <p className="mt-2 text-[11.5px] leading-relaxed text-fg-subtle">{PRECEDENCE_NOTE}</p>
+            <p className="mt-2 text-[11.5px] leading-relaxed text-fg-subtle">{precedenceNote(aiOn)}</p>
           </>
         )}
       </PanelSection>

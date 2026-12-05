@@ -106,7 +106,7 @@ Emaki 的技术分层（网页 / HTTP / 数据源 / 后台任务 / SQLite）是�
 | --- | --- | --- | --- |
 | 图库与文件 | 图库文件夹、漫画区设置、图片的观测列、扫描错误、回收批次、移动记录 | 加 / 改 / 移除图库文件夹、扫描、导入、替换文件、移动、移到回收站、从回收站恢复 | `image.added`、`image.fileChanged`、`image.moved`、`image.gone`、`image.returned`、`image.trashed`、`image.restored`、`root.visibilityChanged`、`root.modeChanged` |
 | 分析 | 缩略图、dHash、主色、帧数、相机信息、自动类型、是否动图（D5）、主题、画质分 | 只有一个入口 `analyze(ids)`，由反应和任务调用 | `image.kindChanged`（最终类型变化）、`image.animatedChanged`（是否动图变化，P4b）、`image.analyzed` |
-| 证据 | 模型标签和角色分数、Pixiv 缓存与投稿标签、文件名解析的来源、Danbooru 元数据 | 每个来源一个「提供者」写自己那一份 | `evidence.changed { provider }`、`image.sourceChanged` |
+| 证据 | 模型标签和角色分数、Pixiv 缓存与投稿标签、Danbooru 上同一张图的角色标注、文件名解析的来源、Danbooru 元数据 | 每个来源一个「提供者」写自己那一份 | `evidence.changed { provider }`、`image.sourceChanged` |
 | 编目 | 角色、作品、画师、别名（带来历）、合并重定向、Danbooru 绑定、角色↔作品 | 建角色、改角色、合并、绑定 / 解绑 Danbooru、关联作品；`resolve(tag)` 只有这一个实现 | `catalog.characterChanged`、`catalog.merged`、`catalog.bindingChanged` |
 | 归类 | 图↔角色、图↔作品（手动）、原创、手动类型、手动分级、收藏、放下、画师、否决 | `link`、`unlink`、`setOriginal`、`setKind`、`setRating`、`favorite`、`shelve`、`setArtists`；自动决定只经过「自动决定规则」写入 | `curation.charactersChanged`、`curation.originalChanged`、`curation.shelvedChanged` 等 |
 | 可见性 | 排除规则、排除例外 | 加规则、删规则、恢复单张；排除结果（`excluded_by`）是派生的 | `visibility.changed` |
@@ -158,6 +158,7 @@ Emaki 的技术分层（网页 / HTTP / 数据源 / 后台任务 / SQLite）是�
 | 设备与访问（手机端 N，docs/mobile.md 第 2 节） | `access/` | `lan_access`（局域网入口的配置）、`devices`（批准过的设备、凭证的哈希），迁移 041 | |
 | 手机上传（B1、B2，docs/mobile.md 5.4、5.5） | `domain/upload/` | `upload_batches`（一批上传）、`uploads`（每个文件的进度和结果），迁移 042；`device_albums`（手机报的相册、盘点、同步开关、放到哪）、`device_sync`（同步设置和 App 的状态），迁移 043；`devices` 的落点两列照旧由 `access/` 写 | 入库走图库与文件的导入（`domain/library/import.ts`） |
 | 姿势（实验） | `domain/pose/` | `pose_classes`、`image_poses`（按姿势找图，迁移 045）；`posewear_poses`（PoseWear 姿势库，迁移 046）、`image_posewear_members`（每张图的主要匹配和候选，迁移 047）；`posewear_match_state`（每张图按哪一版随包姿势库、哪份骨架和标签匹配过，迁移 050；`image_poses` 同时多了像样的人数和两人骨架）。PoseWear 的目录、配方、骨架随包（`assets/pose/posewear/`），匹配在 `domain/pose/posewearMatch.ts`（纯函数），提取姿势时顺便做，「重新匹配姿势」任务（`JOB_KINDS['pose-match']`）补换过输入的图 | |
+| AI 图（内置插件，默认停用，docs/plugins.md 12.13） | `domain/ai/` | `pixiv_ai_posts`（每个 Pixiv 投稿的 AI 标注：官方 `aiType`、认出的 AI 标签、结论）、`image_ai_marks`（你手动改的，优先），迁移 063。查询口径 `readmodel/terms.ts` 的 `IS_AI`；后台任务「查 AI 标注」（`JOB_KINDS['ai-check']`）只在插件启用时跑 | |
 
 - 永久例外只有 `demo/`：演示数据直接灌进空的一次性库，不经过命令。
 - P2 已搬进主人目录的：合集（原 `services/collections/` → `domain/collections/`）、可见性（原 `datasource/sqlite/exclusions.ts` → `domain/visibility/`）；
@@ -238,6 +239,16 @@ decideAuto(image: ImageFacts, evidence: Evidence[], current: Decisions, settings
     整本处理的合集现在不影响决定（本子的页照样按证据关联，角色在本子里出现的页数靠它），只影响要不要去查 Pixiv；类型变了照样重新评估。
   - 阈值按来源取自设置 `tagger.autoAcceptBySource`（`tagger` / `pixiv` / `plugin:<id>`），没设的来源用 `autoAcceptThreshold`。
     Pixiv 的证据只有两档置信度：匹配器确认对上（1）和只是候选（0），所以默认阈值下确认对上的自动关联，候选只作建议。
+    2026-12-04 起多页投稿还有两种情况算确认：一个候选是另一个的形态（Danbooru implication，ヴェールヌイ → 響），算一个角色，本体确认、形态仍是候选
+    （`services/pixiv/match.ts` 的 `forms`；不合并两个角色，`normalizeTag` 不变）；同一作品里互相印证：别的页（模型、手动、插件，不算 Pixiv 自己加的）
+    只认出候选里的一个、至少 3 页、超过这个投稿在图库里页数的一半，这个候选确认（`domain/evidence/pixiv.ts` 的 `corroboratedCandidate`），
+    这个投稿以前查过只给了候选的页一起换成新证据（分批下载时前面的页查得早）。迁移 059 让已有的只给了候选的图按新规则用缓存重新匹配一次。
+    2026-12-05 又加了一种：标题或作者说明里写了其中恰好一个候选的全名（身份键至少 3 个字，`match.ts` 的 `mentionedCandidate`；投稿缓存多存标题、说明，
+    以前的缓存在只给了候选时补取一次，记 `detailsRequested`，迁移 062 让已有的重排）。
+  - 证据来源 `danbooru`（2026-12-05，`domain/evidence/danbooruMirror.ts`、`services/pixiv/mirror.ts`）：Pixiv 没认出来的图（没对上、只给了候选、Pixiv 拒绝、投稿已删），
+    Pixiv 补充跑完后按投稿号去 Danbooru 找转载的帖子（`pixiv:<id> status:any`），Danbooru 人工标的角色当证据，置信度 1。来源地址里认得出页码的按页给，
+    认不出页的只在投稿在 Danbooru 上都只标了同一个角色时整篇给。查过的记在 `danbooru_pixiv_posts`（迁移 061），没有的 30 天后再查；联网同步 Danbooru 打开时才查。
+    一轮加的关联记成 `pixiv-sync` 改动（payload 带 `provider: 'danbooru'`），撤回按这个来源精确去掉并记否决。
   - `reevaluateAuto` 订阅 `evidence.changed`、`image.kindChanged`、`curation.shelvedChanged`、`curation.originalChanged`、`curation.vetoesChanged`、`collections.changed`、
     `root.modeChanged`、`catalog.merged`、`catalog.bindingChanged` 和补采纳命令声明的 `curation.autoRequested`；编目变了时评估证据里提到这些角色的图。
     自动标原创声明的是 `curation.autoOriginalChanged`（同一个事实，单独一个类型，免得它订阅到自己的输出成环）。

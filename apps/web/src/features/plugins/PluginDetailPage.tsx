@@ -1,4 +1,4 @@
-import { OVERRIDES, pluginLabel, pluginPagePath, type LibraryRoot, type OverrideKey, type PluginInfo } from '@emaki/shared';
+import { OVERRIDES, pluginLabel, pluginPagePath, SETTING_ON, type LibraryRoot, type OverrideKey, type PluginInfo } from '@emaki/shared';
 import { PencilLine, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
@@ -14,7 +14,7 @@ import { PAGES, type PageId } from '@/pages';
 import { displayPath } from '@/features/access/UploadTarget';
 import { grantAsPermissions, permissionLines, riskLine, SOURCE_TEXT } from './grantText';
 import { GrantRow } from './InstallDialogs';
-import { RemoveDialog, RenameDialog } from './PluginDialogs';
+import { RemoveDialog, RenameDialog, useEnableToggle } from './PluginDialogs';
 import { KIND_LABEL, useEnablePlugin } from './PluginsPage';
 import { UpdateCheck, useCheckUpdate } from './UpdateCheck';
 import { Slot } from '@/blocks/Slot';
@@ -39,6 +39,8 @@ export function PluginDetailPage() {
   const p = state.plugins.find((x) => x.id === id);
   const can = useCan('plugins') && !state.safeMode;
   const enable = useEnablePlugin();
+  // hook 不能条件调用：没找到插件时拿占位的算（用不上）
+  const { toggle, dialog: enableDialog } = useEnableToggle(p ?? FALLBACK, enable);
   const [dialog, setDialog] = useState<'rename' | 'remove' | null>(null);
   const update = useCheckUpdate(p ?? FALLBACK);
 
@@ -143,6 +145,8 @@ export function PluginDetailPage() {
                 ? '必需的插件不能停用。'
                 : p.kinds.includes('internal')
                   ? '停用以后它对 Emaki 内部的改动马上撤掉，回到原来的样子。'
+                  : p.kinds.includes('feature') && p.source === 'builtin'
+                  ? '停用以后它在各处的标记、筛选、按钮一起收起，后台任务停下；记下的数据留着，再启用就回来。'
                   : p.kinds.includes('feature')
                   ? '停用以后它的页面、入口和在电脑上运行的程序一起停下；已经放进图库的图留着。'
                   : p.kinds.includes('page')
@@ -153,9 +157,10 @@ export function PluginDetailPage() {
           <Switch
             checked={p.enabled}
             disabled={!can || p.required || enable.isPending || (!p.enabled && p.problems.length > 0)}
-            onCheckedChange={(v) => enable.mutate({ id: p.id, enabled: v })}
+            onCheckedChange={toggle}
             label={`${p.enabled ? '停用' : '启用'}「${label}」`}
           />
+          {enableDialog}
         </div>
         <Contributions plugin={p} can={can} />
         {!!p.contributes['setting@1']?.length && <SettingsSection plugin={p} />}
@@ -302,65 +307,90 @@ function GrantSection({ plugin: p }: { plugin: PluginInfo }) {
 function SettingsSection({ plugin: p }: { plugin: PluginInfo }) {
   const can = useCan('install-plugins');
   const declared = p.contributes['setting@1'] ?? [];
+  // 开关（boolean）改了马上存；文字、凭证填好了点「保存设置」
+  const toggles = declared.filter((d) => d.type === 'boolean');
+  const fields = declared.filter((d) => d.type !== 'boolean');
   const current = new Map((p.settings ?? []).map((s) => [s.id, s]));
   const [draft, setDraft] = useState<Record<string, string>>({});
   const save = useMutate((values: Record<string, string | null>) => api.setPluginSettings(p.id, values), {
     onSuccess: () => setDraft({}),
   });
+  const flip = useMutate((v: { id: string; on: boolean }) => api.setPluginSettings(p.id, { [v.id]: v.on ? SETTING_ON : null }));
   // 凭证留空是不改（清掉用「清掉」）
-  const values = Object.fromEntries(Object.entries(draft).filter(([k, v]) => v !== '' || declared.find((d) => d.id === k)?.type !== 'secret'));
+  const values = Object.fromEntries(Object.entries(draft).filter(([k, v]) => v !== '' || fields.find((d) => d.id === k)?.type !== 'secret'));
   const changed = Object.keys(values).length > 0;
   return (
     <section>
-      <SectionTitle numbered={false} hint="只有它在电脑上运行的程序读得到；登录凭证这类只写不读">
+      <SectionTitle
+        numbered={false}
+        hint={p.source === 'builtin' ? (p.enabled ? '改了马上生效' : '启用以后才生效') : '只有它在电脑上运行的程序读得到；登录凭证这类只写不读'}
+      >
         设置
       </SectionTitle>
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (changed) save.mutate(values);
-        }}
-      >
-        {declared.map((s) => {
-          const now = current.get(s.id);
-          const secret = s.type === 'secret';
-          const value = draft[s.id] ?? (secret ? '' : (now?.value ?? ''));
-          return (
-            <div key={s.id} className="flex flex-col gap-1">
-              <label htmlFor={`setting-${s.id}`} className="flex items-baseline gap-2 text-[13px] font-medium">
-                {s.label}
-                {secret && <span className="text-[12px] font-normal text-fg-subtle">{now?.filled ? '已填写' : '没填'}</span>}
-              </label>
-              <div className="flex items-center gap-2">
-                <Input
-                  id={`setting-${s.id}`}
-                  type={secret ? 'password' : 'text'}
-                  autoComplete="off"
-                  className="flex-1"
-                  disabled={!can}
-                  value={value}
-                  placeholder={secret && now?.filled ? '已填写，留空不改' : undefined}
-                  onChange={(e) => setDraft((d) => ({ ...d, [s.id]: e.target.value }))}
-                />
-                {secret && now?.filled && can && (
-                  <Button type="button" variant="ghost" size="sm" loading={save.isPending} onClick={() => save.mutate({ [s.id]: null })}>
-                    清掉
-                  </Button>
-                )}
+      {toggles.length > 0 && (
+        <div className={cn('flex flex-col gap-3', fields.length > 0 && 'mb-5')}>
+          {toggles.map((s) => {
+            const on = flip.isPending && flip.variables?.id === s.id ? flip.variables.on : current.get(s.id)?.value === SETTING_ON;
+            return (
+              <div key={s.id} className="flex items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-medium">{s.label}</div>
+                  {s.hint && <p className="text-[12px] text-fg-muted">{s.hint}</p>}
+                </div>
+                <Switch checked={on} disabled={!can || flip.isPending} onCheckedChange={(v) => flip.mutate({ id: s.id, on: v })} label={s.label} />
               </div>
-              {s.hint && <p className="text-[12px] text-fg-muted">{s.hint}</p>}
+            );
+          })}
+        </div>
+      )}
+      {fields.length > 0 && (
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (changed) save.mutate(values);
+          }}
+        >
+          {fields.map((s) => {
+            const now = current.get(s.id);
+            const secret = s.type === 'secret';
+            const value = draft[s.id] ?? (secret ? '' : (now?.value ?? ''));
+            return (
+              <div key={s.id} className="flex flex-col gap-1">
+                <label htmlFor={`setting-${s.id}`} className="flex items-baseline gap-2 text-[13px] font-medium">
+                  {s.label}
+                  {secret && <span className="text-[12px] font-normal text-fg-subtle">{now?.filled ? '已填写' : '没填'}</span>}
+                </label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id={`setting-${s.id}`}
+                    type={secret ? 'password' : 'text'}
+                    autoComplete="off"
+                    className="flex-1"
+                    disabled={!can}
+                    value={value}
+                    placeholder={secret && now?.filled ? '已填写，留空不改' : undefined}
+                    onChange={(e) => setDraft((d) => ({ ...d, [s.id]: e.target.value }))}
+                  />
+                  {secret && now?.filled && can && (
+                    <Button type="button" variant="ghost" size="sm" loading={save.isPending} onClick={() => save.mutate({ [s.id]: null })}>
+                      清掉
+                    </Button>
+                  )}
+                </div>
+                {s.hint && <p className="text-[12px] text-fg-muted">{s.hint}</p>}
+              </div>
+            );
+          })}
+          {can && (
+            <div>
+              <Button type="submit" variant="secondary" size="sm" disabled={!changed} loading={save.isPending}>
+                保存设置
+              </Button>
             </div>
-          );
-        })}
-        {can && (
-          <div>
-            <Button type="submit" variant="secondary" size="sm" disabled={!changed} loading={save.isPending}>
-              保存设置
-            </Button>
-          </div>
-        )}
-      </form>
+          )}
+        </form>
+      )}
     </section>
   );
 }
@@ -453,7 +483,10 @@ function Contributions({ plugin: p, can }: { plugin: PluginInfo; can: boolean })
       )}
       {(commands.length > 0 || jobs.length > 0) && (
         <section>
-          <SectionTitle numbered={false} hint="它自己的程序在电脑上运行：只能读写它自己的文件夹，崩了不影响 Emaki">
+          <SectionTitle
+            numbered={false}
+            hint={p.source === 'builtin' ? 'Emaki 自带的，停用时一起停下' : '它自己的程序在电脑上运行：只能读写它自己的文件夹，崩了不影响 Emaki'}
+          >
             功能
           </SectionTitle>
           <ul className="flex flex-col gap-1.5 text-[13px]">

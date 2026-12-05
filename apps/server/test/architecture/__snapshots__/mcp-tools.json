@@ -868,6 +868,53 @@
     }
   },
   {
+    "name": "curation_set_ai",
+    "command": "curation.setAi",
+    "scope": "curate",
+    "undoable": true,
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true
+    },
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "operationId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "本次操作的唯一标识，重试使用同一个值"
+        },
+        "ids": {
+          "minItems": 1,
+          "maxItems": 5000,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "const": "auto"
+            }
+          ]
+        }
+      },
+      "required": [
+        "operationId",
+        "ids",
+        "value"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#"
+    }
+  },
+  {
     "name": "curation_set_artists",
     "command": "curation.setArtists",
     "scope": "curate",
@@ -1379,6 +1426,11 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 200
+              },
+              "copies": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
               }
             },
             "required": [

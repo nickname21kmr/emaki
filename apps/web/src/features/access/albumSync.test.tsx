@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it } from 'vitest';
 import { qk } from '@/lib/queries';
-import { albumCountsText, AlbumSyncPanel, lastResultText, syncStatusText } from './AlbumSync';
+import { albumCountsText, AlbumSyncPanel, lastResultText, syncStatusText, whereHead, whereTail, whereText } from './AlbumSync';
 
 const g = globalThis as { EmakiApp?: unknown };
 afterEach(() => {
@@ -28,15 +28,19 @@ const album = (over: Partial<DeviceAlbum> = {}): DeviceAlbum => ({
     new: 152,
     newBytes: 194 * 1048576,
     folder: '下载',
+    folderRoot: null,
     folderCount: 8556,
     at: ago(5),
   },
   sync: false,
+  category: 'normal',
   dir: '下载',
+  place: { rootId: '2', rootPath: 'D:/Pictures', dir: '下载图片/平板导入/下载', inTarget: true },
   dirReason: 'history',
   dirFixed: false,
   dirNote: '以前的 8556 张都在这里',
   suggested: true,
+  hint: '2 天前还有新图',
   pending: null,
   rejected: null,
   syncedAt: null,
@@ -58,6 +62,7 @@ const info = (over: Partial<AlbumSyncInfo> = {}): AlbumSyncInfo => ({
     summaryAt: null,
     reportedAt: null,
     inventoriedAt: null,
+    inventoryRequestedAt: null,
     syncedAt: null,
   },
   albums: [],
@@ -117,31 +122,73 @@ describe('同步相册的说法（docs/mobile.md 5.5）', () => {
 });
 
 describe('同步相册面板', () => {
-  it('电脑上：建议的相册和「按建议同步」、放到哪和为什么；其余的收起来；没有盘点、同步按钮', () => {
+  it('电脑上：建议的相册和「按建议同步」、放到哪和为什么；相机和截图单独一组；其余的收起来；让手机重新盘点', () => {
     const out = html(
       info({
         state: { ...info().state, inventoriedAt: ago(5) },
         albums: [
           album(),
-          album({ path: 'DCIM/Screenshots', name: 'Screenshots', suggested: false, dir: 'Screenshots', dirReason: 'name' }),
+          album({
+            path: 'DCIM/Screenshots',
+            name: 'Screenshots',
+            category: 'screenshot',
+            suggested: false,
+            hint: '截图、录屏',
+            dir: '拍摄/截图',
+            place: { rootId: '3', rootPath: 'E:/Photos', dir: '拍摄/截图', inTarget: false },
+            dirNote: '以前的 3164 张都在这里',
+          }),
+          album({ path: 'Pictures/QQ', name: 'QQ', category: 'chat', suggested: false, hint: '聊天软件存的图' }),
         ],
       }),
       'pad',
     );
     expect(out).toContain('按建议同步');
-    expect(out).toContain('建议同步');
+    expect(out).toContain('建议同步这 1 个相册');
     expect(out).toContain('以前的 8556 张都在这里');
+    expect(out).toContain('2 天前还有新图');
+    // 相机和截图：看得到、写放到哪（跟着老图在别的图库文件夹）、默认不同步
+    expect(out).toContain('相机和截图');
+    expect(out).toContain('默认不同步');
+    expect(out).toContain('DCIM/Screenshots');
+    expect(out).toContain('E:\\Photos\\拍摄\\截图');
+    // 聊天软件的收起来
     expect(out).toContain('其他相册');
-    expect(out).not.toContain('DCIM/Screenshots');
+    expect(out).not.toContain('Pictures/QQ');
     expect(out).not.toContain('盘点相册');
+    expect(out).toContain('让手机重新盘点');
     // 每个相册写电脑上的完整路径；不再有「只在充电时」
     expect(out).toContain('D:\\Pictures\\下载图片\\平板导入\\下载');
     expect(out).toContain('App 开着时才同步');
+    expect(out).toContain('在电脑上改的，「小米平板」下次打开 Emaki 时生效');
     expect(out).not.toContain('只在充电时');
   });
 
-  it('电脑上还没盘点过：告诉用户去平板上点；App 里有「盘点相册」', () => {
-    expect(html(info(), 'pad')).toContain('在「小米平板」上打开 Emaki');
+  it('报了相册但还没盘点过：不出「按建议同步」，先盘点', () => {
+    const out = html(info({ albums: [album({ inventory: null })] }), 'pad');
+    expect(out).toContain('还没盘点过：盘点后才知道哪些图电脑上已经有了');
+    expect(out).not.toContain('按建议同步');
+    expect(out).toContain('让手机盘点');
+  });
+
+  it('新图放到哪：完整路径；放不了时写相对「上传到」的；窄屏时最后一层文件夹总在', () => {
+    expect(whereText(album())).toBe('D:\\Pictures\\下载图片\\平板导入\\下载');
+    expect([whereHead('D:\\Pictures\\手机导入'), whereTail('D:\\Pictures\\手机导入')]).toEqual(['D:\\Pictures\\', '手机导入']);
+    expect([whereHead('/tmp/lib/收件箱/手机/K80/tieba'), whereTail('/tmp/lib/收件箱/手机/K80/tieba')]).toEqual([
+      '/tmp/lib/收件箱/手机/K80/',
+      'tieba',
+    ]);
+    expect([whereHead('下载'), whereTail('下载')]).toEqual(['', '下载']);
+    expect(whereText(album({ place: null }))).toBe('下载');
+    expect(whereText(album({ place: null, dir: '' }))).toBe('「上传到」本身');
+  });
+
+  it('电脑上还没盘点过：「让手机盘点」，请求了写已请求；App 里有「盘点相册」', () => {
+    const fresh = html(info(), 'pad');
+    expect(fresh).toContain('「小米平板」还没盘点过相册');
+    expect(fresh).toContain('让手机盘点');
+    const asked = html(info({ state: { ...info().state, inventoryRequestedAt: ago(1) } }), 'pad');
+    expect(asked).toContain('已请求：「小米平板」上打开 Emaki 时开始盘点');
     g.EmakiApp = { unpaired: () => {}, pickImages: () => {}, syncAlbums: () => {} };
     const inApp = html(info());
     expect(inApp).toContain('盘点相册');

@@ -167,6 +167,12 @@ export interface UploadCheckResult {
     deleted: boolean;
     /** 那张图在问的这台设备的「上传到」里：所在的文件夹（相对「上传到」，'' 是它本身）；不在里面、或者不是设备问的是 null */
     dir: string | null;
+    /**
+     * 那张图在图库里的位置：哪个图库文件夹（rootId）里的哪个文件夹（folder，相对它，'' 是它本身）。
+     * 有好几份时先给「上传到」里的那份。只回答有「看图库」权限的设备（同步相册跟着老图走，docs/mobile.md 5.5）；
+     * 没有、没权限、不是设备问的是 null。旧的 App 不看它
+     */
+    place?: { rootId: string; folder: string } | null;
   }[];
 }
 
@@ -223,11 +229,24 @@ export interface AlbumInventory {
   /** 电脑上没有的：同步时要传 */
   new: number;
   newBytes: number;
-  /** 「上传到」里老图最集中的文件夹（相对「上传到」）和张数；一张都不在里面是 null */
+  /**
+   * 老图最集中的文件夹和张数：folderRoot 是图库文件夹的 id，folder 相对它（App 0.8.0 起，看整个图库）；
+   * folderRoot 为 null 是旧的 App 报的，folder 相对「上传到」、只数了「上传到」里的。一张都没有是 null
+   */
   folder: string | null;
+  folderRoot: string | null;
   folderCount: number;
   at: string;
 }
+
+/**
+ * 相册是哪一类（按手机上的路径认，albums.ts 的 albumCategory）：决定建不建议同步、网页上放在哪一组。
+ * - normal：App 存图的文件夹（贴吧、B 站、知乎、浏览器下载……）
+ * - camera：相机拍的；screenshot：截图、录屏。单独一组，默认不建议（要的自己打开）
+ * - chat：聊天软件存的（QQ、微信）；apps：购物、出行、工具类 App 存的；cache：缓存、App 自己用的；
+ *   generic：存储里的散图（直接放在 Pictures、DCIM 下面的）。这几类不建议
+ */
+export type AlbumCategory = 'normal' | 'camera' | 'screenshot' | 'chat' | 'apps' | 'cache' | 'generic';
 
 /** 新图放到哪是怎么来的：跟着老图、按相册路径取名、用户改的 */
 export type AlbumDirReason = 'history' | 'name' | 'manual';
@@ -245,15 +264,26 @@ export interface DeviceAlbum {
   /** 没盘点过是 null */
   inventory: AlbumInventory | null;
   sync: boolean;
-  /** 新图放到「上传到」下的哪个文件夹（'' 是「上传到」本身）：定下来的，或者还没定时现在会选的 */
+  category: AlbumCategory;
+  /**
+   * 新图放到「上传到」下的哪个文件夹（'' 是「上传到」本身）：定下来的，或者还没定时现在会选的。
+   * 跟着老图放到「上传到」外面的（place.inTarget 为 false）是相对那个图库文件夹的
+   */
   dir: string;
+  /** 新图放到电脑上的哪里：图库文件夹和相对它的文件夹；电脑上没有能放图的图库文件夹是 null */
+  place: { rootId: string; rootPath: string; dir: string; inTarget: boolean } | null;
   dirReason: AlbumDirReason;
   /** 定下来了：第一次打开同步时定，之后不再自动变 */
   dirFixed: boolean;
   /** 为什么放这里：「以前的 8556 张都在这里」「按相册路径取的名字」「你改的」 */
   dirNote: string;
-  /** 建议同步：盘点过，电脑上已有的图过半在这台设备的「上传到」里（以前拷过的相册） */
+  /**
+   * 建议同步：App 存图的文件夹（normal）、至少 10 张、最近半年还有新图（albums.ts 的 suggests）。
+   * 不看电脑上有没有：以前拷过的相册放到哪由老图定（跟着老图走），建不建议看手机上还在不在往里存图
+   */
   suggested: boolean;
+  /** 给人看的一句：为什么建议、为什么不建议（「最近 3 天还在存图」「半年没有新图」「聊天软件存的图」） */
+  hint: string;
   /** 上次同步完还没传上来的（会再试） */
   pending: number | null;
   /** 电脑读不了的（格式不支持，例如改成 .jpg 的 HEIF）：不再传，重新盘点后再试一次 */
@@ -273,6 +303,8 @@ export interface AlbumSyncState {
   summaryAt: string | null;
   reportedAt: string | null;
   inventoriedAt: string | null;
+  /** 电脑上点了「让手机盘点」、手机还没盘点：点的时间；没有是 null */
+  inventoryRequestedAt: string | null;
   syncedAt: string | null;
 }
 
@@ -294,4 +326,6 @@ export interface AlbumSyncConfig {
   wifiOnly: boolean;
   chargingOnly: boolean;
   albums: { path: string; sync: boolean }[];
+  /** 电脑上点了「让手机盘点」、还没盘点：App 0.8.0 起收到就盘点 */
+  inventory: boolean;
 }

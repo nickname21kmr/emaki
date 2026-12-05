@@ -61,6 +61,12 @@ export interface PixivStage {
   pendingCount(): number;
   run: JobRunner;
 }
+/** 查 AI 标注（「AI 图」插件，会联网，docs/plugins.md 12.13）：插件启用了、用户没取消过、有没查的投稿就自动排上 */
+export interface AiStage {
+  enabled(): boolean;
+  pendingCount(): number;
+  run: JobRunner;
+}
 
 export interface PipelineDeps {
   /** 延迟获取，避免构造时循环依赖 */
@@ -74,6 +80,7 @@ export interface PipelineDeps {
   dedupe?: DedupeStage;
   artists?: ArtistStage;
   pixiv?: PixivStage;
+  ai?: AiStage;
   pose?: PoseStage;
   poseTags?: PoseTagsStage;
   poseMatch?: PoseMatchStage;
@@ -100,11 +107,11 @@ export type PausableKind = PausableJobKind;
 const DEFERRED_RETRY_MS = 3000;
 
 export type PipelineStages = Partial<
-  Pick<PipelineDeps, 'tag' | 'danbooru' | 'dedupe' | 'artists' | 'pixiv' | 'pose' | 'poseTags' | 'poseMatch' | 'afterTag' | 'afterScan'>
+  Pick<PipelineDeps, 'tag' | 'danbooru' | 'dedupe' | 'artists' | 'pixiv' | 'ai' | 'pose' | 'poseTags' | 'poseMatch' | 'afterTag' | 'afterScan'>
 >;
 
 /** 每种任务的执行体（阶段）：一个阶段只能有一个注册者 */
-const STAGES = ['tag', 'danbooru', 'dedupe', 'artists', 'pixiv', 'pose', 'poseTags', 'poseMatch'] as const;
+const STAGES = ['tag', 'danbooru', 'dedupe', 'artists', 'pixiv', 'ai', 'pose', 'poseTags', 'poseMatch'] as const;
 
 export class Pipeline {
   private memoryDedupe = false;
@@ -154,6 +161,8 @@ export class Pipeline {
   private pixivFailed = false;
   /** 这一轮 Pixiv 补充是用户点按钮开始的（让出后续跑的也算）：关掉设置时不取消它 */
   private pixivManual = false;
+  /** 查 AI 标注出错停下了（访问受限、连续失败）：不自动再排，等重新启用插件或者重启 */
+  private aiFailed = false;
 
   /** 识别、扫描结束后的钩子：可以有多个注册者，按注册顺序都调用 */
   private readonly afterTagHooks: (() => void)[] = [];
@@ -244,6 +253,7 @@ export class Pipeline {
         this.requestPoseMatch();
         // 放在最后：enqueue 会马上启动空闲的 io 道，先排的话 Pixiv 会抢在同步、查重前面
         this.maybePixiv();
+        this.maybeAi();
       }
       return msg;
     });
@@ -255,6 +265,8 @@ export class Pipeline {
         const msg = await this.d.pixiv.run(ctx);
         // 让出时不排 Danbooru 同步，等续跑的那一轮跑完再排
         if (!ctx.signal.aborted && !ctx.yielded && this.d.danbooru?.shouldRunAfterTag()) this.d.jobs().enqueue('danbooru-sync');
+        // 补充角色时取到的投稿带着 AI 标注（存在缓存里）：「AI 图」插件开着就接着记下来，不用再联网
+        if (!ctx.signal.aborted && !ctx.yielded) this.maybeAi();
         return msg;
       } catch (error) {
         this.pixivFailed = true;
@@ -263,6 +275,20 @@ export class Pipeline {
         if (ctx.signal.aborted) this.pixivPaused = true;
         // 这一轮结束了（不是让出）：手动标记用完
         if (!ctx.yielded) this.pixivManual = false;
+      }
+    });
+    this.registerKind('ai-check', async (ctx) => {
+      const a = this.d.ai;
+      if (!a) throw new NotImplementedError('ai', '查 AI 标注');
+      // 排队期间插件可能停用了
+      if (!a.enabled()) return '查 AI 标注：「AI 图」插件没有启用';
+      try {
+        return await a.run(ctx);
+      } catch (error) {
+        this.aiFailed = true;
+        throw error;
+      } finally {
+        if (ctx.signal.aborted) this.setPaused('ai-check', true);
       }
     });
     this.registerKind('artists', async (ctx) => {
@@ -384,6 +410,7 @@ export class Pipeline {
     // 识别确实不用跑（比如重启后）才接着补画师；识别被用户暂停时也不接，免得新图先被 PixAI 跑一遍画师、恢复识别后再跑一遍
     else if (!tagNeeded && this.canAutoArtists()) this.d.jobs().enqueue('artists');
     if (!tagNeeded && !this.tagPaused) this.maybePixiv();
+    if (!tagNeeded) this.maybeAi();
     if (!tagNeeded && this.canAutoPose()) this.d.jobs().enqueue('pose');
     if (!tagNeeded && this.canAutoPoseTags()) this.d.jobs().enqueue('pose-tags');
     // 启动时（姿势库升级了、上次没匹配完）：识别不用跑就接着匹配
@@ -450,6 +477,26 @@ export class Pipeline {
    */
   requestPixivAuto(): void {
     this.maybePixiv(false);
+  }
+
+  /** 查 AI 标注：插件启用了、用户没取消过、没出错停下、有没查的投稿 */
+  private maybeAi(): void {
+    const a = this.d.ai;
+    if (a?.enabled() && !this.paused('ai-check') && !this.aiFailed && a.pendingCount() > 0) this.d.jobs().enqueue('ai-check');
+  }
+
+  /**
+   * 刚启用「AI 图」插件：清掉之前的取消和出错，有没查的投稿就排一轮（启用就是要它开始查）。
+   * 别的时候（改了来源、新图）用 requestAiAuto，不清用户的取消
+   */
+  requestAi(): void {
+    this.setPaused('ai-check', false);
+    this.aiFailed = false;
+    this.maybeAi();
+  }
+
+  requestAiAuto(): void {
+    this.maybeAi();
   }
 
   /** 正在跑或排着的 Pixiv 补充是用户点按钮开始的：关掉设置时只取消自动排上的 */

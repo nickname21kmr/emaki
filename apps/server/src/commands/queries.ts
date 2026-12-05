@@ -40,9 +40,10 @@ import type { FileResponse, ImageFileRow } from '../infra/ports.ts';
 import { checkNetwork } from '../net/check.ts';
 import { readSettingsView } from '../readmodel/settings.ts';
 import { summarize } from '../readmodel/summary.ts';
-import { COUNT_UNIT, COUNT_UNIT_POINT, VISIBLE } from '../readmodel/terms.ts';
+import { AI_IMAGE_IDS, COUNT_UNIT, COUNT_UNIT_POINT, ILLUSTRATION, VISIBLE } from '../readmodel/terms.ts';
 import { describeAnimation } from '../services/classify/rules.ts';
 import { sha256Buffer } from '../services/fs/hash.ts';
+import { imageAi } from '../domain/ai/marks.ts';
 import { toAbs } from '../services/fs/paths.ts';
 import { htmlAnimationCache, readHtmlAnimation } from '../services/image/htmlAnimation.ts';
 import { isModelReady } from '../services/tagger/download.ts';
@@ -88,7 +89,7 @@ export function getImage(e: Engine, id: ID): ImageDetail | null {
         .all(n) as {
         character_id: number;
         decision: 'manual' | 'auto';
-        evidence_provider: 'tagger' | 'pixiv' | null;
+        evidence_provider: 'tagger' | 'pixiv' | 'danbooru' | null;
         evidence_score: number | null;
       }[]
     ).map((r) => ({ characterId: toId(r.character_id), decision: r.decision, source: r.evidence_provider, score: r.evidence_score })),
@@ -99,6 +100,7 @@ export function getImage(e: Engine, id: ID): ImageDetail | null {
     artists: imageArtists(e.ctx.db, n),
     sourceManual: !!e.ctx.stmt('SELECT source_manual FROM images WHERE id = ?').pluck().get(n),
     artistsManual: !!e.ctx.stmt('SELECT artist_manual FROM images WHERE id = ?').pluck().get(n),
+    ai: e.aiOn() ? imageAi(e.ctx.db, n) : null,
   };
 }
 
@@ -235,7 +237,11 @@ export const queries = [
     input: EmptyInput,
     scope: 'read',
     http: [{ method: 'GET', path: '/api/summary' }],
-    run: (e) => e.results.get('summary', () => summarize(e.counts())) as LibrarySummary,
+    // AI 图的张数只在「AI 图」插件启用时数（docs/plugins.md 12.13）
+    run: (e) =>
+      e.results.get('summary', () =>
+        summarize(e.counts(), e.aiOn() ? (e.ctx.stmt(`SELECT COUNT(*) FROM v_counted_images i WHERE ${ILLUSTRATION} AND i.id IN (${AI_IMAGE_IDS})`).pluck().get() as number) : 0),
+      ) as LibrarySummary,
   }),
   defineQuery({
     name: 'library.contentKinds',
@@ -386,7 +392,9 @@ export const queries = [
       if (q.poseClass || q.posewearPose) requirePose(e);
       // 没给排序：按生效的默认排序（覆盖插件可以改，docs/plugins.md 9.5）；网页、手机、AI 助手拿到的是同一个。
       // 按姿势筛选时没给排序是按典型度 / 匹配名次排（listImages 里），不填
-      const query = q.sort || q.poseClass || q.posewearPose ? q : { ...q, sort: e.plugins.overrideValue('images.defaultSort') };
+      const sorted = q.sort || q.poseClass || q.posewearPose ? q : { ...q, sort: e.plugins.overrideValue('images.defaultSort') };
+      // 按是不是 AI 图筛：「AI 图」插件停用时不管它（docs/plugins.md 12.13）
+      const query = sorted.ai !== undefined && !e.aiOn() ? { ...sorted, ai: undefined } : sorted;
       return listImages(
         e.ctx.db,
         query,

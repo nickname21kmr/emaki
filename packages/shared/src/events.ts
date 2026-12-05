@@ -28,6 +28,7 @@ export const DOMAIN_CHANGES = [
   'evidence.changed',
   'curation.charactersChanged',
   'curation.originalChanged',
+  'curation.aiChanged',
   'curation.shelvedChanged',
   'curation.ratingChanged',
   'curation.favoriteChanged',

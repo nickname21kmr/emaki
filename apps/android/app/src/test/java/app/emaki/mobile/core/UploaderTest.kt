@@ -34,6 +34,8 @@ internal class FakeUploads(val have: MutableMap<String, String> = mutableMapOf()
     val deleted = mutableSetOf<String>()
     /** 在这台设备「上传到」里的图所在的文件夹 */
     val dirs = mutableMapOf<String, String>()
+    /** 图在图库里的位置（电脑回答 place 的） */
+    val places = mutableMapOf<String, LibraryPlace>()
     val begins = mutableListOf<BeginRequest>()
     private var nextImage = 100
 
@@ -44,7 +46,10 @@ internal class FakeUploads(val have: MutableMap<String, String> = mutableMapOf()
     override suspend fun check(files: List<Pair<String, Long>>): Map<String, CheckHit> {
         guard()
         checks++
-        return files.associate { (sha, _) -> sha to CheckHit(have[sha], deleted = have[sha] == null && sha in deleted, dir = if (have[sha] != null) dirs[sha] else null) }
+        return files.associate { (sha, _) ->
+            val has = have[sha] != null
+            sha to CheckHit(have[sha], deleted = !has && sha in deleted, dir = if (has) dirs[sha] else null, place = if (has) places[sha] else null)
+        }
     }
 
     override suspend fun begin(request: BeginRequest): BeginResult {
@@ -187,9 +192,13 @@ class UploaderTest {
         assertEquals("Download", body.getString("album"))
         assertTrue(!body.has("modifiedAt"))
         assertEquals(
-            mapOf("x" to CheckHit("3", false, "下载"), "y" to CheckHit(null, true, null), "z" to CheckHit(null)),
+            mapOf(
+                "x" to CheckHit("3", false, "下载", LibraryPlace("2", "下载图片/平板导入/下载")),
+                "y" to CheckHit(null, true, null),
+                "z" to CheckHit(null),
+            ),
             Json.uploadCheck(
-                """{"results":[{"sha256":"x","imageId":"3","deleted":false,"dir":"下载"},{"sha256":"y","imageId":null,"deleted":true,"dir":null},{"sha256":"z","imageId":null}]}""",
+                """{"results":[{"sha256":"x","imageId":"3","deleted":false,"dir":"下载","place":{"rootId":"2","folder":"下载图片/平板导入/下载"}},{"sha256":"y","imageId":null,"deleted":true,"dir":null,"place":null},{"sha256":"z","imageId":null}]}""",
             ),
         )
         assertEquals(BeginResult("u1", 5, "receiving", null), Json.uploadBegin("""{"uploadId":"u1","received":5,"status":"receiving","imageId":null}"""))

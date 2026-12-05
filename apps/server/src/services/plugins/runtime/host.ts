@@ -20,10 +20,12 @@ import path from 'node:path';
 import { type CommandContribution, type Grant, type ImportImagesResult, type ServerEvent } from '@emaki/shared';
 import { z } from 'zod';
 import type { CommandDef, Engine } from '../../../commands/registry.ts';
+import { pageCopies } from '../../../domain/library/import.ts';
 import { authorize, grantedFolder, requireGrant } from '../../../domain/plugins/authorize.ts';
 import type { JobContext } from '../../../core/jobs.ts';
 import { ConflictError, HttpError } from '../../../http/errors.ts';
 import { httpFetch, type HttpInit } from '../../../net/http.ts';
+import { sha256File } from '../../fs/hash.ts';
 import { openLoginWindow, type LoginWindow, type LoginWindowOptions } from './loginWindow.ts';
 import { currentActor, pluginActor, runCall } from '../../../propagation/actor.ts';
 
@@ -666,10 +668,16 @@ export class PluginRuntime {
     const folder = grantedFolder(grant, typeof a.folder === 'string' ? a.folder : undefined);
     const files = Array.isArray(a.files) ? (a.files as unknown[]) : [];
     if (!files.length || files.length > 1000) throw new Error('files 要有 1 到 1000 个');
-    const list = files.map((f) => {
+    const list: { path: string; fileName?: string; copies?: number }[] = files.map((f) => {
       const o = (typeof f === 'string' ? { path: f } : f) as { path?: unknown; fileName?: unknown };
       if (typeof o?.path !== 'string') throw new Error('files 里每一项要有 path');
       return { path: this.inData(p, o.path, true), ...(typeof o.fileName === 'string' && o.fileName && { fileName: o.fileName }) };
+    });
+    // 一次 library.import 最多 20 张，看不到整个作品：这里先算好同一个 Pixiv 作品里一模一样的几页各要几份（domain/library/import.ts 的 pageCopies）。
+    // 读不了的文件不算，留给 library.import 报错
+    const shas = await Promise.all(list.map((f) => sha256File(f.path).catch(() => `unreadable:${f.path}`)));
+    pageCopies(list.map((f, i) => ({ fileName: f.fileName ?? path.basename(f.path), sha: shas[i]! }))).forEach((n, i) => {
+      if (n > 1) list[i]!.copies = n;
     });
     const items: ImportImagesResult['items'] = [];
     let added = 0;

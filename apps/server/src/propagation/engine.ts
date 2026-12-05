@@ -38,6 +38,10 @@ export interface EngineHooks {
   pendingArtists(ids: number[]): boolean;
   /** 有没有等着补充 Pixiv 的 */
   pendingPixiv(): boolean;
+  /** 插件变了：「AI 图」插件刚启用就开始查 AI 标注（清掉之前的取消），刚停用就停下（docs/plugins.md 12.13） */
+  aiPluginChanged(): void;
+  /** 有图的来源变了：「AI 图」插件开着就排一轮查 AI 标注（不清用户的取消） */
+  requestAi(): void;
 }
 
 /** 后台任务写库时 changed 事件最多这么久推一次（扫描、识别以前各自节流，3 秒、5 秒） */
@@ -185,6 +189,15 @@ export function engineReactions(hooks: EngineHooks, events: ChangeEvents): { que
       },
     },
     {
+      // 「AI 图」插件：来源变了（手动改来源、改识别方式）的图可能是新的 Pixiv 投稿
+      name: 'scheduleAi',
+      on: ['image.sourceChanged'],
+      phase: 'queue',
+      run({ actor }) {
+        if (isInteractive(actor)) hooks.requestAi();
+      },
+    },
+    {
       // 附录 #13、#22：来源变了（包括撤销改识别方式），有缓存的投稿马上在本地重新匹配
       name: 'rematchCachedPixiv',
       on: ['image.sourceChanged'],
@@ -201,6 +214,15 @@ export function engineReactions(hooks: EngineHooks, events: ChangeEvents): { que
       phase: 'after',
       run() {
         hooks.settingsChanged();
+      },
+    },
+    {
+      // 「AI 图」插件启用、停用（包括撤销）：开始或停下查 AI 标注
+      name: 'syncAiPlugin',
+      on: ['plugins.changed'],
+      phase: 'after',
+      run() {
+        hooks.aiPluginChanged();
       },
     },
     {

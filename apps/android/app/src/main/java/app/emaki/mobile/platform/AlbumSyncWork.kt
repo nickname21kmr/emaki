@@ -44,7 +44,8 @@ import java.util.concurrent.TimeUnit
  * 同步相册的任务（B2，docs/mobile.md 5.5），规则在 core/AlbumSync.kt。
  *
  * 只在 App 开着时同步（用户 2026-11-20：App 关着不用一直同步）：
- * - 打开 App、回到 App（syncSoon）；
+ * - 打开 App、回到 App（syncSoon）：0.8.0 起没有在同步的相册也报一次相册清单（电脑上看得到手机上有哪些相册、
+ *   建议同步哪些），电脑上点了「让手机盘点」的接着盘点；
  * - App 开着时相册有新图：MainActivity 监听媒体库，10 秒内没有新变化就同步（syncSoon）；
  * - 用户在「同步相册」里点「盘点相册」「现在同步」、改了设置（runNow）。
  * 关掉 App 时正在传的会传完（前台服务，通知栏显示进度），但不会自己开始新的。没有定时任务、内容触发
@@ -83,10 +84,13 @@ object AlbumSync {
         WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.APPEND_OR_REPLACE, request(mode, wifiOnly = false))
     }
 
-    /** 打开 App、App 开着时相册有新图：有在同步的相册就同步一次（照「只在 Wi-Fi」）；正在同步的排在它后面 */
+    /**
+     * 打开 App、App 开着时相册有新图：同步一次（照「只在 Wi-Fi」）；正在同步的排在它后面。
+     * 没有在同步的相册也跑：只报相册清单、拿电脑的设置（电脑上请求了盘点就盘点），不读图
+     */
     fun syncSoon(context: Context) {
         val p = prefs(context)
-        if (!p.getBoolean("syncing", false) || !MediaIndex.canRead(context)) return
+        if (!MediaIndex.canRead(context)) return
         WorkManager.getInstance(context)
             .enqueueUniqueWork(OPEN, ExistingWorkPolicy.APPEND_OR_REPLACE, request(SYNC, p.getBoolean("wifiOnly", true)))
     }
@@ -153,11 +157,14 @@ class AlbumSyncWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 batchIdOf = { album -> UUID.nameUUIDFromBytes("$installId|$album|$day".toByteArray()).toString() },
             )
             val items = MediaIndex.images(ctx)
-            if (mode == AlbumSync.INVENTORY) {
+            suspend fun inventory() {
                 foreground(saved.name, "正在盘点相册", SyncProgress("hash", 0, items.size, null))
                 val config = syncer.inventory(items) { p -> progressNotice(saved.name, "正在盘点相册", p) }
                 AlbumSync.remember(ctx, config)
                 done("相册盘点完了", "回到 Emaki 的「同步相册」看看建议同步哪些相册")
+            }
+            if (mode == AlbumSync.INVENTORY) {
+                inventory()
             } else {
                 var foregrounded = false
                 val result = syncer.sync(items) { p ->
@@ -170,6 +177,8 @@ class AlbumSyncWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 }
                 AlbumSync.remember(ctx, result.config)
                 if (result.imported > 0 || result.failed.isNotEmpty()) done("同步相册", "${result.text()}（「${saved.name}」）")
+                // 电脑上点了「让手机盘点」
+                if (result.config.inventory) inventory()
             }
             Result.success()
         } catch (e: ApiException) {

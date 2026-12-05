@@ -1,5 +1,5 @@
-import { collectionTitle, volumeUnit, type ImageDetail, type ImageItem, type Rating } from '@emaki/shared';
-import { Ban, FolderOpen, Heart, Sparkles, Trash2 } from 'lucide-react';
+import { collectionTitle, volumeUnit, type ImageAiMark, type ImageDetail, type ImageItem, type Rating } from '@emaki/shared';
+import { Ban, Bot, FolderOpen, Heart, Sparkles, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { toast } from 'sonner';
 import { Badge, Button, Seal, Segmented, Skeleton, Tooltip } from '@/components/ui';
@@ -27,7 +27,7 @@ import { CharacterAvatar } from '@/features/gallery/CharacterPicker';
 import { PoseInfoRowLazy } from '@/features/pose/lazy';
 import { Slot, slotEntries, type SlotRenderers } from '@/blocks/Slot';
 import { shortcutOf } from '@/blocks/slots';
-import { useDisabledEntries } from '@/lib/plugins';
+import { useAiPlugin, useDisabledEntries } from '@/lib/plugins';
 import { patchable } from '@/lib/points';
 
 const RATINGS = Object.keys(RATING_LABEL) as Rating[];
@@ -120,7 +120,7 @@ function InfoPanelView({
   if (variant === 'sheet')
     return (
       <>
-        <ActionTiles base={base} actions={actions} />
+        <ActionTiles base={base} aiMark={detail?.ai} actions={actions} />
         {expanded && (
           <div key={base?.id} className="animate-fade-in">
             <Header base={base} artists={detail?.artists} collection={detail?.collection} />
@@ -135,7 +135,7 @@ function InfoPanelView({
       <div key={base?.id} className="min-h-0 flex-1 animate-fade-in overflow-y-auto overscroll-contain scrollbar-thin">
         <Header base={base} artists={detail?.artists} collection={detail?.collection} />
 
-        <ActionTiles base={base} actions={actions} />
+        <ActionTiles base={base} aiMark={detail?.ai} actions={actions} />
 
         {body}
       </div>
@@ -147,8 +147,10 @@ function InfoPanelView({
  * 信息面板顶上的一排操作。每个按钮的能力在 IMAGE_ACTION_NEEDS 里，这台设备没有的不画，剩下的平分一行
  * （手机上默认是收藏、归为原创、排除三个）。
  */
-function ActionTiles({ base, actions }: { base: ImageItem | undefined; actions: ImageActions }) {
+function ActionTiles({ base, aiMark, actions }: { base: ImageItem | undefined; aiMark?: ImageAiMark | null; actions: ImageActions }) {
   const disabled = useDisabledEntries();
+  // 「AI 图」插件（docs/plugins.md 12.13）：停用时这个条目在 disabled 里，不画
+  const aiOn = useAiPlugin().on;
   // 按登记的顺序（blocks/slots.ts 的 lightbox.actions）；平分一行要先知道有几个，所以不用 <Slot>
   const render: SlotRenderers<'lightbox.actions'> = {
     'lightbox.favorite': () =>
@@ -175,6 +177,24 @@ function ActionTiles({ base, actions }: { base: ImageItem | undefined; actions: 
           active={actions.original}
           disabled={!base || (base.kind !== 'illustration' && base.kind !== 'comic')}
           onClick={actions.toggleOriginal}
+        />
+      ),
+    'lightbox.ai': () =>
+      aiOn &&
+      actions.allow.ai && (
+        <ActionTile
+          key="ai"
+          icon={<Bot />}
+          label={actions.ai ? 'AI 图' : '标成 AI'}
+          tooltip={
+            actions.ai
+              ? `算 AI 图${aiMark?.ai ? ` · ${aiReason(aiMark)}` : ''}；点一下标成不是 AI`
+              : '标成 AI 图：未识别里单独一组，图库里能筛；不影响认角色'
+          }
+          active={!!actions.ai}
+          pending={actions.aiBusy}
+          disabled={!base || actions.ai === undefined}
+          onClick={() => actions.setAi(!actions.ai)}
         />
       ),
     'lightbox.reveal': () =>
@@ -246,6 +266,27 @@ function KindSection({ detail, actions }: { detail: ImageDetail; actions: ImageA
           </Tooltip>
         ))}
       </div>
+      {detail.ai && (detail.ai.ai || detail.ai.source === 'manual') && (
+        // 「AI 图」插件（docs/plugins.md 12.13）：算 AI 图、或者你标了不是的，写明依据；你标的可以恢复自动判断
+        <p className="mt-2.5 flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-fg-muted">
+          <Bot className="size-4" aria-hidden />
+          <span className="font-medium text-fg">{detail.ai.ai ? 'AI 图' : '不是 AI 图'}</span>
+          <span className="text-fg-subtle">· {aiReason(detail.ai)} · 不影响认角色</span>
+          {detail.ai.source === 'manual' && actions.allow.ai && (
+            <>
+              <span className="text-fg-subtle">·</span>
+              <button
+                type="button"
+                disabled={actions.aiBusy}
+                onClick={() => actions.setAi('auto')}
+                className="text-fg-muted underline-offset-2 hover:text-fg hover:underline"
+              >
+                恢复自动判断
+              </button>
+            </>
+          )}
+        </p>
+      )}
       {detail.animated && (
         <p className="mt-2.5 flex items-center gap-1.5 text-[11.5px] text-fg-muted">
           <AnimatedGlyph size={16} />
@@ -276,6 +317,14 @@ function KindSection({ detail, actions }: { detail: ImageDetail; actions: ImageA
       </p>
     </Section>
   );
+}
+
+/** 算不算 AI 图的依据，写成一句话 */
+function aiReason(m: ImageAiMark): string {
+  if (m.source === 'manual') return '你标的';
+  if (m.source === 'pixiv') return m.ai ? 'Pixiv 官方标注' : 'Pixiv 标了不是 AI';
+  if (m.source === 'tag') return `Pixiv 标签「${m.tag ?? ''}」`;
+  return m.pending ? '还没去 Pixiv 查' : '没有依据';
 }
 
 function Header({

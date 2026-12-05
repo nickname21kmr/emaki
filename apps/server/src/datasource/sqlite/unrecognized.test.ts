@@ -242,6 +242,11 @@ describe('读进内存的队列和 SQL 的写法逐页一样', () => {
       group(9, [130, 131, 133, 134, 136, 137, 138]);
       group(10, [150, 151]);
       group(11, [160, 161, 163], { kind: 'doujin' });
+      // 「AI 图」插件启用着（docs/plugins.md 12.13）：41 是手动标的，51 是 Pixiv 投稿标了 AI（组四里的一张）
+      db.prepare("INSERT INTO plugin_state (id, enabled, enabled_at, updated_at) VALUES ('core.ai', 1, 'x', 'x')").run();
+      db.prepare("INSERT INTO image_ai_marks (image_id, ai, actor, at) VALUES (41, 1, 'user', 'x')").run();
+      db.prepare("UPDATE images SET source_site = 'pixiv', source_post_id = '777' WHERE id = 51").run();
+      db.prepare("INSERT INTO pixiv_ai_posts (post_id, ai, ai_type, tag, checked_at) VALUES ('777', 1, 2, NULL, 'x')").run();
     })();
     ds.ctx.invalidate();
   }, 60_000);

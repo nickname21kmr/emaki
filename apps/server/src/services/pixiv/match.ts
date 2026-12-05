@@ -63,12 +63,36 @@ const RAW_WORK_NAMES_SQL = `
       WHERE d.category=3 AND d.not_found=0 AND j.type='text'
   `;
 type Row = { name: string; tag: string; category: number };
-type PixivMatch = { tags: string[]; automatic: boolean; original?: true; needsEnglishTranslation?: true };
+type PixivMatch = {
+  tags: string[];
+  automatic: boolean;
+  /** 多页投稿里另一个候选的形态（Danbooru implication 指向它）：本体自动关联，形态只当候选 */
+  forms?: string[];
+  original?: true;
+  needsEnglishTranslation?: true;
+};
 
 export type PixivMatcher = ((artwork: PixivArtwork, checkMissingEnglish?: boolean) => PixivMatch) & {
   /** discovery 新写入的标签：只按这些标签补进索引，不全量重建（全量一次一两秒，卡住主线程） */
   refresh(tags: string[]): void;
+  /** 这个角色的各种全名写法（身份键，去掉了作品限定）：本地词库、核验过的、离线索引里的 */
+  names(tag: string): string[];
 };
+
+/** 标题、说明里的名字至少这么长（身份键的字数）才算：短名太容易撞上普通词 */
+const MENTION_MIN = 3;
+
+/**
+ * 只给了候选时，标题或作者说明里写了其中恰好一个候选的全名，就是它（2026-12-05：投稿 89578493 的候选是楠栞桜，标题就写着「楠栞桜」）。
+ * 只在 Pixiv 自己给的候选里挑，不凭标题凭空认角色；写了两个以上候选的不认
+ */
+export function mentionedCandidate(matcher: Pick<PixivMatcher, 'names'>, artwork: PixivArtwork, tags: readonly string[]): string | null {
+  const raw = `${artwork.illustTitle ?? ''} ${artwork.illustComment ?? ''}`.replace(/<[^>]*>/g, ' ').replace(/https?:\/\/\S+/g, ' ');
+  const text = fullKey(raw);
+  if (!text) return null;
+  const hits = tags.filter(tag => matcher.names(tag).some(key => key.length >= MENTION_MIN && text.includes(key)));
+  return hits.length === 1 ? hits[0]! : null;
+}
 
 /** 优先精确匹配名称/别名，作品内补充连接字变体；不按包含关系猜角色，同名时用作品消歧。 */
 export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights: CopyrightSource): PixivMatcher {
@@ -281,6 +305,15 @@ export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights
       }
       if (bilingualTag && !strict.size) raw = new Set([bilingualTag]);
       if (qualifier && !strict.size && !scope.size) {
+        // 括号里的作品写法本地不认识（「フラン(転剣)」的「転剣」是简称）：离线索引里连括号一起的原名是 Danbooru 记的别名，
+        // 精确对上唯一一个角色就当身份依据（和作品限定的名字一样）；投稿里有作品标签时作品还要吻合。
+        const exact = [...new Set((snapshot?.exactCandidates(original) ?? []).map(tag => normalizeTag(snapshot!.costumeBase(tag))))];
+        const [only] = exact;
+        if (exact.length === 1 && only && (!workTags.size || worksFor(only).some(w => workTags.has(w)))) {
+          matched.add(only);
+          qualifiedNames.add(only);
+          continue;
+        }
         if (raw?.size || group.slice(1).some(n => characters.has(searchKey(n)))) unresolved = true;
         continue;
       }
@@ -337,7 +370,9 @@ export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights
       }
       // 普通描述的译名同时命中多个角色，没有原文身份或作品依据时不展开同名目录。
       if (!raw?.size && !scope.size && candidates.size > 1) continue;
-      if (snapshot && !candidates.size && !strict.size && scope.size) {
+      // 本地同名的角色都在别的作品里（「フラン」：东方、火焰纹章）时，照样按投稿的作品去离线索引里找（同名用作品消歧）；
+      // 找到作品对得上的就用它，找不到才留着本地那个跨作品的候选。
+      if (snapshot && scope.size && ![...candidates].some(compatible) && ![...strict].some(compatible)) {
         const compatibleSnapshot = (name: string, exact = true) => snapshot.candidates(name, exact)
           .map(tag => normalizeTag(snapshot.costumeBase(tag)))
           .filter(compatible);
@@ -355,8 +390,10 @@ export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights
             return !qualifier && isFullName(name) ? compatibleSnapshot(name) : [];
           });
         }
-        candidates = new Set(indexed);
-        if (candidates.size) unresolvedName = false;
+        if (indexed.length) {
+          candidates = new Set(indexed);
+          unresolvedName = false;
+        }
       }
       if (unresolvedName) unresolved = true;
       if (candidates.size > 1) ambiguous = true;
@@ -392,15 +429,30 @@ export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights
     }
     // 只有经角色名确认的非原创人物才覆盖原创信号；短名碰撞不能否定原创。
     const original = (originalTag || artwork.isOriginal === true) && !hasNonOriginalCharacter;
+    // 同一投稿里一个候选是另一个的形态（Danbooru 的 implication：每张 ヴェールヌイ 也是 響）：算一个角色。
+    // 多页投稿照样按「只有一个角色」自动关联，关联的是本体，形态只当候选（页上是哪种形态模型认得出来的已经关联了）。
+    // 不把两个角色合并：normalizeTag 不变，名字不同的变体（Saber Alter）照样是另一个角色（用户 2026-09-28）。
+    let forms = tags.filter(tag => !tag.startsWith(CUSTOM)
+      && (copyrights.impliesClosure?.(tag) ?? []).some(base => base !== tag && tags.includes(normalizeTag(base))));
+    if (forms.length === tags.length) forms = [];
     // 两种原创信号都只参与兜底。确认到非原创角色时沿用正常的自动关联条件。
     const automatic = tags.length > 0 && !ambiguous && !unresolved
-      && (artwork.pageCount === 1 || tags.length === 1)
+      && (artwork.pageCount === 1 || tags.length - forms.length === 1)
       && tags.every(tag => tag.startsWith(CUSTOM) || (confirmedCharacters.has(tag) && (!original || worksFor(tag).every(w => w === 'original'))));
     const needsEnglishTranslation = !automatic && !original && !ambiguous && !unresolved && tags.length < 2
       && missingEnglish.size === 1 && [...missingEnglish].some(tag => (!tags.length || tags.includes(tag)) && worksFor(tag).length > 0);
-    return { tags, automatic, ...(original ? { original: true } : {}), ...(needsEnglishTranslation ? { needsEnglishTranslation: true } : {}) };
+    const onlyCandidates = automatic && artwork.pageCount !== 1 && forms.length ? { forms } : {};
+    return { tags, automatic, ...onlyCandidates, ...(original ? { original: true } : {}), ...(needsEnglishTranslation ? { needsEnglishTranslation: true } : {}) };
   };
   return Object.assign(match, {
+    names(tag: string): string[] {
+      const unqualified = (key: string) => key.replace(/\([^()]*\)$/, '');
+      const raw = [...normalized].filter(([, canonical]) => canonical === tag).map(([t]) => t);
+      const keys = new Set([tag, ...raw].flatMap(t => [...(fullNameKeys.get(t) ?? [])]));
+      for (const name of snapshot?.character(tag)?.names ?? []) keys.add(fullKey(name));
+      if (!tag.startsWith(CUSTOM)) keys.add(fullKey(tag.replace(/_\([^()]*\)$/, '')));
+      return [...new Set([...keys].map(unqualified))].filter(Boolean);
+    },
     refresh(tags: string[]) {
       if (!tags.length) return;
       // Remove old search keys as well as exact names. Tags that normalize to

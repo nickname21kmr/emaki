@@ -1290,7 +1290,7 @@ describe('手机上传（注册表：upload.*、devices.setUpload；http/uploads
   const sha = 'a'.repeat(64);
   route('POST /api/uploads/check', async () => {
     const { status, json } = await call('POST', '/api/uploads/check', { files: [{ sha256: sha, size: 10 }] });
-    expect([status, json]).toEqual([200, { results: [{ sha256: sha, imageId: null, deleted: false, dir: null }] }]);
+    expect([status, json]).toEqual([200, { results: [{ sha256: sha, imageId: null, deleted: false, dir: null, place: null }] }]);
     expect((await call('POST', '/api/uploads/check', { files: [{ sha256: 'xyz', size: 10 }] })).status).toBe(400);
   });
   route('POST /api/uploads', async () => {

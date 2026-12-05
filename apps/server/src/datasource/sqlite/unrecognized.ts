@@ -35,7 +35,7 @@ import {
   ART_QUEUE_SCOPE,
   ILLUSTRATION,
   QUEUE,
-  THEME_EXPR,
+  themeExpr,
   UNRECOGNIZED,
 } from '../../readmodel/terms.ts';
 import { decodeCursor, encodeCursor } from './sql.ts';
@@ -43,15 +43,15 @@ import { loadSuggestions } from './suggestions.ts';
 
 /**
  * 每行的排序键：a 入库时间、tg 识别时间、sh 放下时间、c 是否漫画、t 最高建议分（没有 = -1）、
- * s 像插画的程度（没识别 = -999）、th 主题（查询时叠加漫画 / 不像插画 / 敏感）
+ * s 像插画的程度（没识别 = -999）、th 主题（查询时叠加漫画 / AI 图 / 不像插画 / 敏感）。ai：「AI 图」插件启用着
  */
-const COLS = `i.id, i.added_at AS a, i.tagged_at AS tg, i.shelved_at AS sh, (i.content_kind = 'comic') AS c,
+const COLS = (ai: boolean) => `i.id, i.added_at AS a, i.tagged_at AS tg, i.shelved_at AS sh, (i.content_kind = 'comic') AS c,
     COALESCE((SELECT MAX(s.score) FROM v_character_suggestions s WHERE s.image_id = i.id), -1) AS t,
-    COALESCE(i.art_score, -999) AS s, ${THEME_EXPR} AS th`;
+    COALESCE(i.art_score, -999) AS s, ${themeExpr(ai)} AS th`;
 /** 「插画 · 漫画」队列的范围里没认出的（漫画页看设置；合集里的页整本处理、漫画区不找角色，都不在这里），放下的也在这里（由分段区分） */
-const ROW_ART = `SELECT ${COLS} FROM v_counted_images i WHERE ${ART_QUEUE_SCOPE} AND ${UNRECOGNIZED}`;
+const ROW_ART = (ai: boolean) => `SELECT ${COLS(ai)} FROM v_counted_images i WHERE ${ART_QUEUE_SCOPE} AND ${UNRECOGNIZED}`;
 /** 「照片 · 文字等」队列 */
-const ROW_ANNEX = `SELECT ${COLS} FROM v_counted_images i WHERE ${ANNEX_QUEUE}`;
+const ROW_ANNEX = `SELECT ${COLS(false)} FROM v_counted_images i WHERE ${ANNEX_QUEUE}`;
 /** 「用主模型重新识别」的范围：队列里识别过、没认出角色的插画（漫画按本处理，放下的是用户自己的决定，都不动） */
 const RETAGGABLE = `FROM v_counted_images i WHERE ${QUEUE} AND i.tagged_at IS NOT NULL AND ${ILLUSTRATION}`;
 
@@ -237,6 +237,8 @@ const zeros = <K extends string>(keys: readonly K[]) => Object.fromEntries(keys.
 interface Counts {
   got: Map<string, number>;
   retaggable: number;
+  /** 算的时候「AI 图」插件启用没有（启用、停用以后不能接着用） */
+  ai: boolean;
 }
 
 export class UnrecognizedQueries {
@@ -248,6 +250,8 @@ export class UnrecognizedQueries {
     private readonly ctx: SqliteContext,
     private readonly catalog: () => CharacterCatalog,
     private readonly softMs = 0,
+    /** 「AI 图」插件启用着（AI 图在「没认出」里单独一组，docs/plugins.md 12.13） */
+    private readonly aiOn: () => boolean = () => false,
   ) {}
 
   /** 写操作、扫描、识别之后清缓存（SqliteDataSource 接 onInvalidate，由变更传播的提交后反应调用） */
@@ -274,7 +278,8 @@ export class UnrecognizedQueries {
   /** 按类型和分组的张数，一条语句算完并缓存 */
   private counts(): Counts {
     this.expire();
-    if (this.cached) return this.cached;
+    const ai = this.aiOn();
+    if (this.cached?.ai === ai) return this.cached;
     const rows = this.ctx
       .stmt(
         `SELECT i.content_kind AS ck, CASE
@@ -283,14 +288,14 @@ export class UnrecognizedQueries {
             WHEN EXISTS (SELECT 1 FROM v_character_suggestions s WHERE s.image_id = i.id) THEN 'suggested'
             WHEN i.content_kind = 'comic' THEN 'comic'
             WHEN i.tagged_at IS NULL THEN 'untagged'
-            ELSE ${THEME_EXPR} END AS k, COUNT(*) AS n
+            ELSE ${themeExpr(ai)} END AS k, COUNT(*) AS n
          FROM v_counted_images i
          WHERE ${UNRECOGNIZED} AND (${ANNEX_KINDS_SQL} OR (${ART_QUEUE_SCOPE}))
          GROUP BY 1, 2`,
       )
       .all() as { ck: string; k: string; n: number }[];
     const retaggable = (this.ctx.stmt(`SELECT COUNT(*) AS n ${RETAGGABLE}`).get() as { n: number }).n;
-    this.cached = { got: new Map(rows.map((r) => [`${r.ck}|${r.k}`, r.n])), retaggable };
+    this.cached = { got: new Map(rows.map((r) => [`${r.ck}|${r.k}`, r.n])), retaggable, ai };
     return this.cached;
   }
 
@@ -436,13 +441,13 @@ export class UnrecognizedQueries {
   }
 
   /**
-   * 筛主题：主题是存的 theme 上叠加漫画、不像插画、敏感（THEME_EXPR），其中「敏感」跟着分级走。
+   * 筛主题：主题是存的 theme 上叠加漫画、AI 图（插件启用时）、不像插画、敏感（themeExpr），其中「敏感」跟着分级走。
    * 队列缓存在改分级时不一定清，所以主题不进缓存，对筛过分段的这批图现查（2.5 万张约 20 ms）
    */
   private ofTheme(pool: QueueRow[], theme: UnrecognizedTheme): QueueRow[] {
     const hit = new Set(
       this.ctx
-        .stmt(`SELECT i.id FROM images i WHERE i.id IN (SELECT value FROM json_each(@ids)) AND ${THEME_EXPR} = @theme`)
+        .stmt(`SELECT i.id FROM images i WHERE i.id IN (SELECT value FROM json_each(@ids)) AND ${themeExpr(this.aiOn())} = @theme`)
         .pluck()
         .all({ ids: JSON.stringify(pool.map((r) => r.id)), theme }) as number[],
     );
@@ -477,8 +482,8 @@ export class UnrecognizedQueries {
       : `${BUCKET_WHERE[bucket ?? 'all']}${theme ? ' AND th = @theme' : ''}`;
     const flatSql = annex
       ? `SELECT * FROM (${ROW_ANNEX} AND ${where}) WHERE ${m.after} ORDER BY ${m.order} LIMIT @take`
-      : `SELECT * FROM (${ROW_ART}${artKind ? ' AND i.content_kind = @artKind' : ''}) WHERE ${where} AND (${m.after}) ORDER BY ${m.order} LIMIT @take`;
-    const base = annex ? `${ROW_ANNEX} AND ${where}` : `SELECT * FROM (${ROW_ART}${artKind ? ' AND i.content_kind = @artKind' : ''}) WHERE ${where}`;
+      : `SELECT * FROM (${ROW_ART(this.aiOn())}${artKind ? ' AND i.content_kind = @artKind' : ''}) WHERE ${where} AND (${m.after}) ORDER BY ${m.order} LIMIT @take`;
+    const base = annex ? `${ROW_ANNEX} AND ${where}` : `SELECT * FROM (${ROW_ART(this.aiOn())}${artKind ? ' AND i.content_kind = @artKind' : ''}) WHERE ${where}`;
     const partition = 'COALESCE(-g.id, pool.id)';
     const rankedOrder = m.order.replace(/\b(c|t|a|id|s|sh)\b/g, 'pool.$1');
     const grouped = `WITH ranked AS (SELECT pool.*, g.id AS group_id, g.title AS group_title, g.kind AS group_kind,

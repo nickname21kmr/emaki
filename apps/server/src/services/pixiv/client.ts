@@ -9,6 +9,12 @@ export const PixivArtworkSchema = z.object({
   // 独立原创开关；作者也可能只通过 tags.tags 标记原创。
   isOriginal: z.boolean().optional(),
   tags: z.object({ tags: z.array(z.object({ tag: z.string().min(1), translation: z.record(z.string(), z.string()).optional() })) }),
+  // 标题、作者说明：只给了候选时，看里面写没写其中一个候选的全名（match.ts 的 mentionedCandidate）
+  illustTitle: z.string().optional(),
+  illustComment: z.string().optional(),
+  // Pixiv 官方的 AI 标注（0 没标过，2022 年 10 月以前；1 不是 AI；2 是 AI）：「AI 图」插件用（domain/ai/marks.ts）。
+  // 补充角色时取到的投稿顺手存在缓存里，插件启用以后不用再取一遍
+  aiType: z.number().int().optional(),
 });
 export type PixivArtwork = z.infer<typeof PixivArtworkSchema>;
 

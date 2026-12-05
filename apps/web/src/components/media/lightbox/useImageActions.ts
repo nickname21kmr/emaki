@@ -13,6 +13,8 @@ export interface CurrentImage {
   favorite: boolean;
   /** 归为原创了 */
   original: boolean;
+  /** 算 AI 图（「AI 图」插件启用、详情回来了才有） */
+  ai?: boolean;
   rating: Rating;
   kind?: ContentKind;
   characterIds: ID[];
@@ -25,6 +27,7 @@ export interface CurrentImage {
 export const IMAGE_ACTION_NEEDS = {
   favorite: 'curate',
   original: 'curate',
+  ai: 'curate',
   rating: 'curate',
   kind: 'curate',
   characters: 'curate',
@@ -81,6 +84,7 @@ export function useImageActions(current: CurrentImage | undefined) {
   const original = useMutate((v: { id: ID; value: boolean }) =>
     api.bulkImages({ ids: [v.id], action: { type: 'original', value: v.value } }),
   );
+  const ai = useMutate((v: { id: ID; value: boolean | 'auto' }) => api.bulkImages({ ids: [v.id], action: { type: 'ai', value: v.value } }));
   const rating = useMutate((v: { id: ID; value: Rating }) => api.updateImage(v.id, { rating: v.value }));
   const kind = useMutate((v: { id: ID; value: ContentKind | 'auto' }) => api.updateImage(v.id, { kind: v.value }));
   const characters = useMutate((v: { id: ID; characterIds: ID[] }) =>
@@ -110,6 +114,8 @@ export function useImageActions(current: CurrentImage | undefined) {
   // 乐观显示：请求还没回来时按目标值画，心形 / 分级不会慢半拍
   const favoriteValue = pendingFor(favorite)?.value ?? current?.favorite ?? false;
   const originalValue = pendingFor(original)?.value ?? current?.original ?? false;
+  const aiPending = pendingFor(ai)?.value;
+  const aiValue = typeof aiPending === 'boolean' ? aiPending : current?.ai;
   const ratingValue = pendingFor(rating)?.value ?? current?.rating;
   const kindPending = pendingFor(kind)?.value;
   const kindValue = kindPending && kindPending !== 'auto' ? kindPending : current?.kind;
@@ -120,6 +126,9 @@ export function useImageActions(current: CurrentImage | undefined) {
     allow,
     favorite: favoriteValue,
     original: originalValue,
+    /** 算不算 AI 图；详情还没回来是 undefined */
+    ai: aiValue,
+    aiBusy: ai.isPending,
     rating: ratingValue,
     kind: kindValue,
     kindBusy: !!pendingFor(kind),
@@ -136,6 +145,10 @@ export function useImageActions(current: CurrentImage | undefined) {
     /** 归为原创 / 移出原创（可撤销）；留在当前这张，方便接着往后翻 */
     toggleOriginal: () => {
       if (current && !pendingFor(original)) original.mutate({ id: current.id, value: !originalValue });
+    },
+    /** 标成 AI / 不是 AI / 恢复自动判断（「AI 图」插件，可撤销） */
+    setAi: (value: boolean | 'auto') => {
+      if (current && !ai.isPending) ai.mutate({ id: current.id, value });
     },
     /** 改类型（T32a）；'auto' = 恢复自动判断 */
     setKind: (value: ContentKind | 'auto') => {

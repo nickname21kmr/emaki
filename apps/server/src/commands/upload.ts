@@ -142,7 +142,8 @@ export const uploadCommands = [
   }),
   defineCommand({
     name: 'upload.setAlbums',
-    summary: '改同步相册：哪些相册同步、新图放到哪个文件夹（null 恢复自动）、只在 Wi-Fi / 充电时；App 下次同步时按新的',
+    summary:
+      '改同步相册：哪些相册同步、新图放到哪个文件夹（null 恢复自动）、只在 Wi-Fi / 充电时、让手机盘点（requestInventory）；App 下次同步时按新的',
     input: AlbumSetInput,
     scope: 'upload',
     undoable: false,
@@ -156,6 +157,7 @@ export const uploadCommands = [
         c.enabled && `开始同步 ${c.enabled} 个相册`,
         c.disabled && `停止同步 ${c.disabled} 个相册`,
         c.moved && `改了 ${c.moved} 个相册放到哪`,
+        c.requested && '手机上打开 Emaki 时会开始盘点',
       ].filter(Boolean);
       return { ok: true, message: parts.length ? parts.join('，') : '已保存', info: albumInfo(e.ctx, device) };
     },

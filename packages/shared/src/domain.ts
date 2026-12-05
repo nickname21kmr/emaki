@@ -218,6 +218,21 @@ export interface ImageDetail extends ImageItem {
   artists: ImageArtist[];
   /** 用户手动改过画师：识别、补跑都不再动 */
   artistsManual: boolean;
+  /** 算不算 AI 图、依据什么（「AI 图」插件启用时才有，停用时是 null；docs/plugins.md 12.13） */
+  ai: ImageAiMark | null;
+}
+
+/**
+ * 一张图算不算 AI 图（「AI 图」插件）。依据：manual 你标的（之后自动的不再改它）；pixiv Pixiv 官方的 AI 标注（投稿的 aiType）；
+ * tag 投稿标签（2022 年 10 月以前的、已删的投稿）；null 没有依据（不是 Pixiv 的图，或者 Pixiv 上没有 AI 标注）
+ */
+export interface ImageAiMark {
+  ai: boolean;
+  source: 'manual' | 'pixiv' | 'tag' | null;
+  /** source = tag 时是哪个标签 */
+  tag: string | null;
+  /** Pixiv 的图、还没去 Pixiv 查过 */
+  pending: boolean;
 }
 
 /** 一条「图 ↔ 角色」关联的来历（看图器的角色栏用）。完整来历（规则、actor、时间）在库里，见 docs/core-architecture.md 第 2.2 节 */
@@ -225,8 +240,8 @@ export interface CharacterLinkProvenance {
   characterId: ID;
   /** manual = 用户归的（包括单张采纳建议）；auto = 规则自动关联的 */
   decision: 'manual' | 'auto';
-  /** 依据的证据来源：tagger = 识别模型，pixiv = Pixiv 投稿标签；没有证据为 null */
-  source: 'tagger' | 'pixiv' | null;
+  /** 依据的证据来源：tagger = 识别模型，pixiv = Pixiv 投稿标签，danbooru = Danbooru 上的同一张图；没有证据为 null */
+  source: 'tagger' | 'pixiv' | 'danbooru' | null;
   /** 证据的分数（模型的置信度）；没有为 null */
   score: number | null;
 }
@@ -309,7 +324,7 @@ export interface ContentKindSummary {
 
 export interface CharacterSuggestion {
   /** 建议的依据；Pixiv 标签没有模型置信度。 */
-  source: 'tagger' | 'pixiv';
+  source: 'tagger' | 'pixiv' | 'danbooru';
   /** 如果库里已有该角色则给出 id，否则为 null（采纳时会新建角色） */
   characterId: ID | null;
   danbooruTag: string;

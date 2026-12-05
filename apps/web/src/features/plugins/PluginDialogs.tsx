@@ -5,6 +5,38 @@ import { Button, Dialog, DialogFooter, Input, Segmented } from '@/components/ui'
 import { api } from '@/lib/api';
 import { useMutate } from '@/lib/queries';
 
+/**
+ * 启用前要先说的话（内置插件的 enableNotice，比如「AI 图」启用后会在后台联网查一两个小时，docs/plugins.md 12.13）：
+ * 确认了才启用；停用、没有要说的话时直接改
+ */
+export function useEnableToggle(p: PluginInfo, enable: { mutate: (v: { id: string; enabled: boolean }) => void; isPending: boolean }) {
+  const [asking, setAsking] = useState(false);
+  const toggle = (enabled: boolean) => {
+    if (enabled && p.enableNotice) setAsking(true);
+    else enable.mutate({ id: p.id, enabled });
+  };
+  const dialog = p.enableNotice ? (
+    <Dialog open={asking} onOpenChange={setAsking} title={`启用「${pluginLabel(p)}」？`} description={p.enableNotice} width={440}>
+      <DialogFooter>
+        <Button variant="ghost" onClick={() => setAsking(false)}>
+          先不启用
+        </Button>
+        <Button
+          variant="primary"
+          loading={enable.isPending}
+          onClick={() => {
+            setAsking(false);
+            enable.mutate({ id: p.id, enabled: true });
+          }}
+        >
+          启用
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  ) : null;
+  return { toggle, dialog };
+}
+
 /** 改名：页面插件的导航项和页头标题跟着变（docs/plugins.md 9.6）；留空或「恢复原名」回到原名 */
 export function RenameDialog({ plugin: p, open, onOpenChange }: { plugin: PluginInfo; open: boolean; onOpenChange: (o: boolean) => void }) {
   const [name, setName] = useState(pluginLabel(p));

@@ -106,6 +106,22 @@ class AlbumSyncTest {
     }
 
     @Test
+    fun inventoryFindsTheOldOnesAnywhereInTheLibraryWhenTheComputerSaysWhere() = runTest {
+        // 像 K80：老图以前手动拷到了 手机导入（另一个图库文件夹），「上传到」里只有 1 张
+        val d = (1..6).map { bytes(400 + it, it) }
+        d.forEachIndexed { i, b -> phone.add(i + 1L, "DCIM/tieba", b) }
+        for (i in 0..3) computer.have[sha(d[i])] = "${i + 1}".also { computer.places[sha(d[i])] = LibraryPlace("3", "下载图片/手机导入") }
+        computer.have[sha(d[4])] = "5"
+        computer.dirs[sha(d[4])] = "tieba"
+        computer.places[sha(d[4])] = LibraryPlace("2", "下载图片/平板导入/tieba")
+        syncer().inventory(phone.items)
+        val inv = albums.reports.last().albums.single().inventory!!
+        assertEquals(AlbumInventory(6, 5, 1, 0, 1, d[5].size.toLong(), "下载图片/手机导入", 4, folderRoot = "3"), inv)
+        val body = JSONObject(Json.albumReportBody(albums.reports.last())).getJSONArray("albums").getJSONObject(0).getJSONObject("inventory")
+        assertEquals(listOf("3", "下载图片/手机导入", 4), listOf(body.getString("folderRoot"), body.getString("folder"), body.getInt("folderCount")))
+    }
+
+    @Test
     fun syncSendsOnlyWhatTheComputerLacksInSyncingAlbums() = runTest {
         val have = bytes(1_000, 1)
         val gone = bytes(1_000, 2)
@@ -281,6 +297,8 @@ class AlbumSyncTest {
         assertTrue(body.getBoolean("full"))
         val a = body.getJSONArray("albums").getJSONObject(0)
         assertTrue(a.getJSONObject("inventory").isNull("folder"))
+        // 旧的电脑不认 folderRoot：没有就不写
+        assertFalse(a.getJSONObject("inventory").has("folderRoot"))
         assertFalse(a.has("latestAt"))
         assertEquals(1, a.getInt("pending"))
         assertEquals("sync", body.getJSONObject("state").getString("running"))
@@ -288,5 +306,7 @@ class AlbumSyncTest {
             AlbumConfig(wifiOnly = false, chargingOnly = true, syncing = setOf("Download")),
             Json.albumConfig("""{"ok":true,"message":"已收到","wifiOnly":false,"chargingOnly":true,"albums":[{"path":"Download","sync":true},{"path":"DCIM/Camera","sync":false}]}"""),
         )
+        // 电脑上点了「让手机盘点」
+        assertTrue(Json.albumConfig("""{"wifiOnly":true,"albums":[],"inventory":true}""").inventory)
     }
 }
