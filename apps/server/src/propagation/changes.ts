@@ -10,7 +10,7 @@ import type { DomainChange } from '@emaki/shared';
 /** 移动的来由：扫描发现 / 应用内移动 / 整理到子文件夹 / 撤回移动 / 图库文件夹合并或接管 */
 export type MoveReason = 'scan' | 'move' | 'organize' | 'revertMove' | 'root';
 /** 证据的来源：识别模型、Pixiv 投稿标签、识别画师；以后的插件来源记成 plugin:<id> */
-export type EvidenceProvider = 'tagger' | 'pixiv' | 'artists' | `plugin:${string}`;
+export type EvidenceProvider = 'tagger' | 'pixiv' | 'danbooru' | 'artists' | `plugin:${string}`;
 /** 文件内容变化的来由（D1）：扫描发现 / 用户替换。只记录在案，处理完全相同 */
 export type FileChangeReason = 'scan' | 'replace';
 /**

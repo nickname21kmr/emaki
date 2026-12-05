@@ -75,7 +75,24 @@ type PixivMatch = {
 export type PixivMatcher = ((artwork: PixivArtwork, checkMissingEnglish?: boolean) => PixivMatch) & {
   /** discovery 新写入的标签：只按这些标签补进索引，不全量重建（全量一次一两秒，卡住主线程） */
   refresh(tags: string[]): void;
+  /** 这个角色的各种全名写法（身份键，去掉了作品限定）：本地词库、核验过的、离线索引里的 */
+  names(tag: string): string[];
 };
+
+/** 标题、说明里的名字至少这么长（身份键的字数）才算：短名太容易撞上普通词 */
+const MENTION_MIN = 3;
+
+/**
+ * 只给了候选时，标题或作者说明里写了其中恰好一个候选的全名，就是它（2026-12-05：投稿 89578493 的候选是楠栞桜，标题就写着「楠栞桜」）。
+ * 只在 Pixiv 自己给的候选里挑，不凭标题凭空认角色；写了两个以上候选的不认
+ */
+export function mentionedCandidate(matcher: Pick<PixivMatcher, 'names'>, artwork: PixivArtwork, tags: readonly string[]): string | null {
+  const raw = `${artwork.illustTitle ?? ''} ${artwork.illustComment ?? ''}`.replace(/<[^>]*>/g, ' ').replace(/https?:\/\/\S+/g, ' ');
+  const text = fullKey(raw);
+  if (!text) return null;
+  const hits = tags.filter(tag => matcher.names(tag).some(key => key.length >= MENTION_MIN && text.includes(key)));
+  return hits.length === 1 ? hits[0]! : null;
+}
 
 /** 优先精确匹配名称/别名，作品内补充连接字变体；不按包含关系猜角色，同名时用作品消歧。 */
 export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights: CopyrightSource): PixivMatcher {
@@ -428,6 +445,14 @@ export function createPixivMatcher(db: Db, catalog: CharacterCatalog, copyrights
     return { tags, automatic, ...onlyCandidates, ...(original ? { original: true } : {}), ...(needsEnglishTranslation ? { needsEnglishTranslation: true } : {}) };
   };
   return Object.assign(match, {
+    names(tag: string): string[] {
+      const unqualified = (key: string) => key.replace(/\([^()]*\)$/, '');
+      const raw = [...normalized].filter(([, canonical]) => canonical === tag).map(([t]) => t);
+      const keys = new Set([tag, ...raw].flatMap(t => [...(fullNameKeys.get(t) ?? [])]));
+      for (const name of snapshot?.character(tag)?.names ?? []) keys.add(fullKey(name));
+      if (!tag.startsWith(CUSTOM)) keys.add(fullKey(tag.replace(/_\([^()]*\)$/, '')));
+      return [...new Set([...keys].map(unqualified))].filter(Boolean);
+    },
     refresh(tags: string[]) {
       if (!tags.length) return;
       // Remove old search keys as well as exact names. Tags that normalize to

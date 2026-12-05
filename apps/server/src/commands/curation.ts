@@ -61,7 +61,7 @@ function acceptSuggestions(e: Engine, u: UndoRecorder, imageId: number, rawTags:
       .stmt(
         'SELECT score, character_id, provider AS source FROM character_evidence WHERE image_id = ? AND tag = ? ORDER BY score DESC LIMIT 1',
       )
-      .get(imageId, tag) as { score: number; character_id: number | null; source: 'tagger' | 'pixiv' } | undefined;
+      .get(imageId, tag) as { score: number; character_id: number | null; source: 'tagger' | 'pixiv' | 'danbooru' } | undefined;
     // 自建角色的建议只认 character_id：角色合并 / 删除后这行已级联删掉，不能按编号再找（编号可能给了别的角色）
     if (CharacterCatalog.isCustomTag(tag) && row?.character_id == null) throw new ConflictError('这条建议已失效，请刷新');
     return { tag, score: row?.score ?? null, characterId: row?.character_id ?? null, source: row?.source ?? ('tagger' as const) };

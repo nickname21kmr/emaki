@@ -88,7 +88,7 @@ export function getImage(e: Engine, id: ID): ImageDetail | null {
         .all(n) as {
         character_id: number;
         decision: 'manual' | 'auto';
-        evidence_provider: 'tagger' | 'pixiv' | null;
+        evidence_provider: 'tagger' | 'pixiv' | 'danbooru' | null;
         evidence_score: number | null;
       }[]
     ).map((r) => ({ characterId: toId(r.character_id), decision: r.decision, source: r.evidence_provider, score: r.evidence_score })),

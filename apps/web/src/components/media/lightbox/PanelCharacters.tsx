@@ -93,6 +93,7 @@ export function PanelCharacters({
 /** 「自动」标识的说明：依据哪个来源 */
 function autoHint(link: CharacterLinkProvenance): string {
   if (link.source === 'pixiv') return '自动关联 · 依据 Pixiv 投稿标签';
+  if (link.source === 'danbooru') return '自动关联 · 依据 Danbooru 上同一张图的标注';
   if (link.source === 'tagger') return link.score != null ? `自动关联 · 识别模型 ${formatConfidence(link.score)}` : '自动关联 · 识别模型';
   return '自动关联';
 }
@@ -166,7 +167,7 @@ function SuggestionRow({
             </span>
           )}
         </div>
-        {s.source === 'pixiv' ? <p className="mt-1 text-[11px] text-fg-subtle">Pixiv 标签 · {suggestionEvidence(s).value}</p> : s.score > 0 && <div className="mt-1.5 flex items-center gap-2">
+        {s.source !== 'tagger' ? <p className="mt-1 text-[11px] text-fg-subtle">{suggestionEvidence(s).source} · {suggestionEvidence(s).value}</p> : s.score > 0 && <div className="mt-1.5 flex items-center gap-2">
           <Progress value={s.score} tone="shu" />
           <span className="shrink-0 text-right text-[11px] text-fg-muted tabular" title="识别模型的置信度">{formatConfidence(s.score)}</span>
         </div>}

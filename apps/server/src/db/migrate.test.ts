@@ -119,6 +119,26 @@ describe('migrate', () => {
     ]);
   });
 
+  it('061、062：建 Danbooru 同图的记录表；只给了候选、还没有角色的图重排', () => {
+    copyMigrations(dir, 60);
+    migrate(db, { dir });
+    db.exec(`INSERT INTO library_roots (id, path) VALUES (1, 'D:/x');
+      INSERT INTO characters (id, name, source, created_at) VALUES (1, '甲', 'custom', 'x');
+      INSERT INTO images (id, root_id, rel_path, file_name, width, height, bytes, format, sha256, added_at, modified_at)
+        VALUES (1, 1, 'a.png', 'a.png', 1, 1, 1, 'png', 'a', 'x', 'x'), (2, 1, 'b.png', 'b.png', 1, 1, 1, 'png', 'b', 'x', 'x'),
+               (3, 1, 'c.png', 'c.png', 1, 1, 1, 'png', 'c', 'x', 'x');
+      INSERT INTO image_characters (image_id, character_id, decision, actor, added_at) VALUES (2, 1, 'manual', 'user', 'x');
+      INSERT INTO pixiv_character_checks (image_id, post_id, sha256, checked_at, result)
+        VALUES (1, '1', 'a', 'before', 'suggested'), (2, '1', 'b', 'before', 'suggested'), (3, '1', 'c', 'before', 'unmatched');`);
+    migrate(db);
+    expect(db.prepare('SELECT image_id, checked_at, result FROM pixiv_character_checks ORDER BY image_id').all()).toEqual([
+      { image_id: 1, checked_at: null, result: null },
+      { image_id: 2, checked_at: 'before', result: 'suggested' },
+      { image_id: 3, checked_at: 'before', result: 'unmatched' },
+    ]);
+    expect(() => db.prepare("INSERT INTO danbooru_pixiv_posts VALUES ('1', 'x', 'not json')").run()).toThrow();
+  });
+
   it('坏迁移整体回滚，user_version 不变', () => {
     // 复制一份迁移目录，追加一个会失败的迁移
     copyMigrations(dir);

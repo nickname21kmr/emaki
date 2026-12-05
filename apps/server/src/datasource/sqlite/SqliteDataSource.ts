@@ -57,6 +57,8 @@ import { PluginMedia } from '../../services/plugins/media.ts';
 import { PluginPackages } from '../../services/plugins/packages.ts';
 import { config } from '../../config.ts';
 import { pendingPixivCount, queueUnseenPixivAnimations, syncPixivCharacters } from '../../services/pixiv/sync.ts';
+import { syncDanbooruMirror } from '../../services/pixiv/mirror.ts';
+import { pendingMirrorCount } from '../../domain/evidence/danbooruMirror.ts';
 import { refreshPixivAliases } from '../../services/pixiv/aliases.ts';
 import { createPixivDiscovery } from '../../services/pixiv/discovery.ts';
 import { DanbooruClient } from '../../services/danbooru/client.ts';
@@ -227,7 +229,8 @@ export class SqliteDataSource {
       pixiv: {
         // 识别后自动查 Pixiv 会联网，设置里打开才排；待查的图照常登记（只写本地），打开后接着补
         enabled: () => readSettings(db).tagger.pixiv,
-        pendingCount: () => pendingPixivCount(ds.ctx),
+        // Pixiv 待查的，加上（联网同步 Danbooru 打开时）还没去 Danbooru 找同一张图的
+        pendingCount: () => pendingPixivCount(ds.ctx) + (readSettings(db).danbooru.enabled ? pendingMirrorCount(db, ds.ctx.clock()) : 0),
         run: async (job) => {
           const settings = readSettings(db).danbooru;
           if (settings.enabled && pendingPixivCount(ds.ctx) > 0) {
@@ -245,7 +248,12 @@ export class SqliteDataSource {
           })) : undefined;
           const result = await syncPixivCharacters(ds.ctx, job, makeCatalog, undefined, 1000, discovery);
           ds.characters.associateAutomatic();
-          return result;
+          // 让出了（同道有更急的任务）就不接着查 Danbooru：续跑那一轮再查
+          if (!settings.enabled || job.yielded || job.signal.aborted) return result;
+          const mirror = await syncDanbooruMirror(ds.ctx, job, makeCatalog, new DanbooruClient({
+            login: settings.username || undefined, apiKey: getDanbooruApiKey(db) ?? undefined,
+          }));
+          return mirror ? `${result}；${mirror}` : result;
         },
       },
       danbooru: {

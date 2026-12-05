@@ -26,6 +26,8 @@ export const ArtistSchema = z.object({
   urls: z.array(z.object({ url: z.string(), is_active: z.boolean().optional() })).default([]),
 });
 export type DbArtist = z.infer<typeof ArtistSchema>;
+/** 帖子：只要来源地址和角色标签（按 Pixiv 投稿号找同一张图用） */
+export const PixivMirrorPostSchema = z.object({ id: z.number().int(), source: z.string().default(''), tag_string_character: z.string().default('') });
 export const WikiSchema = z.object({ title: z.string(), other_names: z.array(z.string()).default([]), is_deleted: z.boolean().default(false) });
 const MiniTag = z.object({ name: z.string(), category: z.number().int(), post_count: z.number().int() });
 export const RelatedSchema = z.object({
@@ -46,5 +48,6 @@ export const AutocompleteSchema = z.object({
 export type DbTag = z.infer<typeof TagSchema>;
 export type DbAlias = z.infer<typeof AliasSchema>;
 export type DbWiki = z.infer<typeof WikiSchema>;
+export type DbPixivMirrorPost = z.infer<typeof PixivMirrorPostSchema>;
 export type DbRelated = z.infer<typeof RelatedSchema>;
 export type DbAutocomplete = z.infer<typeof AutocompleteSchema>;

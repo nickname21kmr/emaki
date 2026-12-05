@@ -13,7 +13,7 @@ import { DanbooruCatalog } from '../danbooru/catalog.ts';
 import { TagResultWriter } from '../../domain/evidence/tagger.ts';
 import { reevaluateAutoReaction } from '../../domain/curation/reevaluate.ts';
 import { PixivAccessError, PixivClient, type PixivArtwork } from './client.ts';
-import { createPixivMatcher } from './match.ts';
+import { createPixivMatcher, mentionedCandidate } from './match.ts';
 import { clearPendingPixivCache, pendingPixivCount, queuePixivImages, queueUnseenPixivAnimations, resetPixivBackoff, syncPixivCharacters } from './sync.ts';
 import { cacheArtwork } from './cache.ts';
 import { corroboratedCandidate, pixivCandidates } from '../../domain/evidence/pixiv.ts';
@@ -1409,5 +1409,40 @@ describe('离线索引补上本地缺的写法（2026-12-05：フラン(転剣)�
     const match = matcher();
     expect(match(art(5, ['フラン'], '1', ['ゲームA']))).toEqual({ tags: [F], automatic: true });
     expect(match(art(5, ['フラン'], '1', ['ゲームB']))).toEqual({ tags: [B], automatic: true });
+  });
+});
+
+describe('标题、说明里写了候选的全名（2026-12-05）', () => {
+  const titled = (title: string, comment = '') => ({ ...art(5, ['アリス', 'ボブ']), illustTitle: title, illustComment: comment });
+  const pixivLinks = () => db.prepare(`SELECT ic.image_id, c.danbooru_tag AS tag FROM image_characters ic JOIN characters c ON c.id=ic.character_id
+    WHERE ic.evidence_provider='pixiv' ORDER BY ic.image_id`).all();
+
+  it('多页两个候选、标题里写了其中一个的全名：就是它', async () => {
+    const summary = await syncPixivCharacters(ctx, job, makeCatalog, { artwork: async () => titled('アリスちゃん 5p') }, 0);
+    expect(summary).toContain('关联 2 张');
+    expect(pixivLinks()).toEqual([{ image_id: 1, tag: A }, { image_id: 2, tag: A }]);
+  });
+
+  it('说明里写的也算（去掉 HTML 和链接）；两个都写了、只写了短名的不认', async () => {
+    const { catalog, copyrights } = makeCatalog();
+    const m = createPixivMatcher(db, catalog, copyrights);
+    expect(mentionedCandidate(m, titled('', '今日は<br />アリス<a href="https://x.test/ボブソン">link</a>'), [A, B])).toBe(A);
+    name(B, 'ボブソン');
+    const m2 = createPixivMatcher(db, makeCatalog().catalog, copyrights);
+    expect(mentionedCandidate(m2, titled('アリスとボブソン'), [A, B])).toBeNull();
+    expect(mentionedCandidate(m2, titled('ボブ'), [A, B])).toBeNull();
+  });
+
+  it('以前的缓存没有标题：只给了候选的投稿补取一次；取过的不再取', async () => {
+    cacheArtwork(db, art(5, ['アリス', 'ボブ']), 'before');
+    const client = { artwork: vi.fn().mockResolvedValue(titled('アリス')) };
+    await syncPixivCharacters(ctx, job, makeCatalog, client, 0);
+    expect(client.artwork).toHaveBeenCalledTimes(1);
+    expect(pixivLinks()).toHaveLength(2);
+    // 取过（带了标题、说明）的缓存：下次不再为这个补取
+    addImage(3, '123');
+    queuePixivImages(ctx, [3]);
+    await syncPixivCharacters(ctx, job, makeCatalog, client, 0);
+    expect(client.artwork).toHaveBeenCalledTimes(1);
   });
 });

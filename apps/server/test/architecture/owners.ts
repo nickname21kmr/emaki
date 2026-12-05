@@ -69,6 +69,7 @@ export const TABLE_OWNERS: Record<string, ModuleId> = {
   character_evidence: 'evidence',
   work_evidence: 'evidence',
   pixiv_artwork_cache: 'evidence',
+  danbooru_pixiv_posts: 'evidence',
   pixiv_character_checks: 'evidence',
   pixiv_unavailable_posts: 'evidence',
   danbooru_tags: 'evidence',

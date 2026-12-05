@@ -9,6 +9,9 @@ export const PixivArtworkSchema = z.object({
   // 独立原创开关；作者也可能只通过 tags.tags 标记原创。
   isOriginal: z.boolean().optional(),
   tags: z.object({ tags: z.array(z.object({ tag: z.string().min(1), translation: z.record(z.string(), z.string()).optional() })) }),
+  // 标题、作者说明：只给了候选时，看里面写没写其中一个候选的全名（match.ts 的 mentionedCandidate）
+  illustTitle: z.string().optional(),
+  illustComment: z.string().optional(),
 });
 export type PixivArtwork = z.infer<typeof PixivArtworkSchema>;
 

@@ -86,7 +86,8 @@ export function markPixivPostUnavailable(db: Db, postId: string, at: string): vo
 }
 
 // 旧缓存没有请求语言标记。即使这次响应没有译名，也记下已经请求过英文。
-const CachedArtwork = PixivArtworkSchema.extend({ englishTagsRequested: z.literal(true).optional() });
+// detailsRequested：取的时候已经带上了标题、说明（2026-12-05 以前的缓存没有，只给了候选的投稿补取一次）
+const CachedArtwork = PixivArtworkSchema.extend({ englishTagsRequested: z.literal(true).optional(), detailsRequested: z.literal(true).optional() });
 type CachedArtwork = z.infer<typeof CachedArtwork>;
 
 /** 投稿缓存：只存来源的元数据，不存匹配结论（本地规则会变） */

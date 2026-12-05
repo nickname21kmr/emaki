@@ -223,8 +223,8 @@ export interface CharacterLinkProvenance {
   characterId: ID;
   /** manual = 用户归的（包括单张采纳建议）；auto = 规则自动关联的 */
   decision: 'manual' | 'auto';
-  /** 依据的证据来源：tagger = 识别模型，pixiv = Pixiv 投稿标签；没有证据为 null */
-  source: 'tagger' | 'pixiv' | null;
+  /** 依据的证据来源：tagger = 识别模型，pixiv = Pixiv 投稿标签，danbooru = Danbooru 上的同一张图；没有证据为 null */
+  source: 'tagger' | 'pixiv' | 'danbooru' | null;
   /** 证据的分数（模型的置信度）；没有为 null */
   score: number | null;
 }
@@ -307,7 +307,7 @@ export interface ContentKindSummary {
 
 export interface CharacterSuggestion {
   /** 建议的依据；Pixiv 标签没有模型置信度。 */
-  source: 'tagger' | 'pixiv';
+  source: 'tagger' | 'pixiv' | 'danbooru';
   /** 如果库里已有该角色则给出 id，否则为 null（采纳时会新建角色） */
   characterId: ID | null;
   danbooruTag: string;
