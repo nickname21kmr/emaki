@@ -7,7 +7,7 @@
  *   快捷方式设成最小化运行，登录时那一下只在任务栏上闪一下（Run 里登记的控制台程序会弹出黑色窗口）。
  * - 资源管理器里看得到、删得掉；任务管理器「启动应用」里的禁用记在 StartupApproved\StartupFolder，这里读出来如实显示，
  *   在这里重新打开时一起解除禁用。
- * - 跟着这次的启动方式：npm run dev 起的（dev-watch.mjs 设 EMAKI_LAUNCHER=dev）登记 --background --dev，开机后照样跑 npm run dev。
+ * - 跟着这次的启动方式：npm run dev 起的（dev-watch.mjs 设 EMAKI_DEV_WATCH=1）登记 --background --dev，开机后照样跑 npm run dev。
  * 快捷方式走 PowerShell 读写：Add-Type 编译 ShellLink.cs（IShellLinkW，全程 Unicode）；不用 WScript.Shell 的 CreateShortcut，
  * 它按系统的 ANSI 代码页转路径和参数，装不下的字保存时报错或者悄悄变成「?」（英文系统的 CI 上撞到过）。输出设成 UTF-8。只做 Windows。
  */

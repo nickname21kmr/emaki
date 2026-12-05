@@ -50,8 +50,8 @@ function start() {
   const me = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', ...process.argv.slice(2)], {
     cwd: server,
     stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-    // 后端据此知道重启、退出要找这里
-    env: { ...process.env, EMAKI_LAUNCHER: 'dev' },
+    // 后端据此知道重启、退出要找这里（services/system/lifecycle.ts）
+    env: { ...process.env, EMAKI_DEV_WATCH: '1' },
   });
   child = me;
   me.on('message', (m) => {
