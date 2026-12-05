@@ -438,7 +438,7 @@
     "version: 1"
   ],
   "component:lightbox.Stage": [
-    "props: { index: number; count: number; slide: (i: number) => StageSlide | undefined; zoomApi: ZoomApi; direction: number; hasPrev: boolean; hasNext: boolean; loadingNext?: boolean; originRect?: LightboxRect | null; returnRect?: LightboxRect | null; onPrev: () => void; onNext: () => void; onBackdropClick: () => void; slideshow?: { crossfade: number; idle: boolean } | null; onTap?: () => void; onDismiss?: () => void; onDismissDrag?: (progress: number | null) => void; onSwipeUp?: () => void; }",
+    "props: { index: number; count: number; slide: (i: number) => StageSlide | undefined; zoomApi: ZoomApi; direction: number; settled: boolean; travel: number; hasPrev: boolean; hasNext: boolean; loadingNext?: boolean; originRect?: LightboxRect | null; returnRect?: LightboxRect | null; onPrev: () => void; onNext: () => void; onBackdropClick: () => void; slideshow?: { crossfade: number; idle: boolean } | null; onTap?: () => void; onDismiss?: () => void; onDismissDrag?: (progress: number | null) => void; onSwipeUp?: () => void; }",
     "version: 1"
   ],
   "fn:count.unit": [
@@ -564,7 +564,7 @@
   ],
   "query:images.thumbnail": [
     "scope: read",
-    "input: {\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1},\"w\":{\"type\":\"integer\",\"minimum\":-9007199254740991,\"maximum\":9007199254740991}},\"required\":[\"id\"]}"
+    "input: {\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"minLength\":1},\"w\":{\"type\":\"integer\",\"minimum\":-9007199254740991,\"maximum\":9007199254740991},\"v\":{\"type\":\"string\"}},\"required\":[\"id\"]}"
   ],
   "query:jobs.list": [
     "scope: read",
@@ -714,7 +714,7 @@
   ],
   "reaction:invalidateCaches": [
     "phase: after",
-    "on: image.added, image.gone, image.returned, image.fileChanged, image.moved, image.trashed, image.restored, image.kindChanged, image.animatedChanged, image.sourceChanged, evidence.changed, curation.charactersChanged, curation.originalChanged, curation.autoOriginalChanged, curation.autoRequested, curation.shelvedChanged, curation.ratingChanged, curation.favoriteChanged, curation.artistsChanged, curation.vetoesChanged, visibility.rulesChanged, visibility.changed, pose.changed, root.visibilityChanged, root.modeChanged, catalog.characterChanged, catalog.merged, catalog.bindingChanged, collections.changed, duplicates.changed, settings.changed, plugins.changed, library.opened",
+    "on: image.added, image.gone, image.returned, image.fileChanged, image.moved, image.trashed, image.restored, image.kindChanged, image.animatedChanged, image.sourceChanged, evidence.changed, curation.charactersChanged, curation.originalChanged, curation.autoOriginalChanged, curation.autoRequested, curation.shelvedChanged, curation.ratingChanged, curation.favoriteChanged, curation.artistsChanged, curation.vetoesChanged, visibility.rulesChanged, visibility.changed, pose.changed, root.visibilityChanged, root.modeChanged, catalog.characterChanged, catalog.characterSeen, catalog.merged, catalog.bindingChanged, collections.changed, duplicates.changed, settings.changed, plugins.changed, library.opened",
     "always: true"
   ],
   "reaction:markDedupeDirty": [
