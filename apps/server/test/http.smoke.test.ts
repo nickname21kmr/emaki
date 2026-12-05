@@ -25,6 +25,24 @@ import { ensurePoseClasses } from '../src/services/pose/job.ts';
 
 // 真实实现会弹出 Windows 的选择文件夹对话框，测试里换成固定返回值
 vi.mock('../src/system/pickFolder.ts', () => ({ pickFolder: async () => 'D:/Picked' }));
+// 开机启动不碰这台电脑真的「启动」文件夹；重启、退出不真的退（services/system/lifecycle.ts 另有测试）
+vi.mock('../src/services/system/autostart.ts', () => {
+  const status = (enabled: boolean) => ({
+    supported: true,
+    reason: null,
+    enabled,
+    disabledInTaskManager: false,
+    other: null,
+    mode: 'start',
+    shortcut: 'X:/Startup/Emaki.lnk',
+    launch: { background: false, dev: false, canRestart: true, logFile: null },
+  });
+  return { autostartStatus: async () => status(false), setAutostart: async (enabled: boolean) => status(enabled) };
+});
+vi.mock('../src/services/system/lifecycle.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/system/lifecycle.ts')>()),
+  requestExit: () => {},
+}));
 // 检测网络会真的联网
 vi.mock('../src/net/check.ts', () => ({
   checkNetwork: async () => ({ proxy: { url: null, source: null, note: null }, targets: [], summary: '测试' }),
@@ -589,6 +607,26 @@ describe('设置、文件夹、任务、SSE、撤销（注册表：settings.*、
   route('POST /api/system/pick-folder', async () => {
     const { status, json } = await call('POST', '/api/system/pick-folder');
     expect([status, json]).toEqual([200, { path: 'D:/Picked' }]);
+  });
+
+  route('GET /api/system/autostart', async () => {
+    const { status, json } = await call('GET', '/api/system/autostart');
+    expect([status, json]).toMatchObject([200, { supported: true, enabled: false, mode: 'start', launch: { canRestart: true } }]);
+  });
+
+  route('PUT /api/system/autostart', async () => {
+    const { status, json } = await call('PUT', '/api/system/autostart', { enabled: true });
+    expect([status, json]).toMatchObject([200, { ok: true, message: '登录 Windows 后会在后台启动 Emaki', status: { enabled: true } }]);
+    expect((await call('PUT', '/api/system/autostart', { enabled: false })).json.message).toBe('已关闭开机启动');
+    expect((await call('PUT', '/api/system/autostart', {})).status).toBe(400);
+  });
+
+  route('POST /api/system/restart', async () => {
+    expect(await call('POST', '/api/system/restart')).toMatchObject({ status: 200, json: { ok: true, message: '正在重启 Emaki…' } });
+  });
+
+  route('POST /api/system/quit', async () => {
+    expect(await call('POST', '/api/system/quit')).toMatchObject({ status: 200, json: { ok: true, message: 'Emaki 正在退出' } });
   });
 
   route('POST /api/artists/links', async () => {

@@ -6,6 +6,7 @@
  *   其余设置照常保存，设置监听者和缓存由反应通知（settings.changed）。
  */
 import type {
+  AutostartStatus,
   ContentKind,
   ID,
   Job,
@@ -13,12 +14,14 @@ import type {
   MutationResult,
   PromotableSuggestions,
   RetagResult,
+  SetAutostartResponse,
   Settings,
   SourceModePreview,
   StartJobBody,
   UpdateSettingsBody,
 } from '@emaki/shared';
 import {
+  AutostartInput,
   CreateExclusionInput,
   EmptyInput,
   IdInput,
@@ -42,6 +45,8 @@ import { HAS_CHARACTER } from '../readmodel/terms.ts';
 import { IN_COMIC } from '../services/classify/comicAreas.ts';
 import { clearPendingPixivCache, queuePixivImages, resetPixivBackoff } from '../services/pixiv/sync.ts';
 import { applySourceChanges, diffSources, markSourcesCurrent } from '../services/source/backfill.ts';
+import { autostartStatus, setAutostart } from '../services/system/autostart.ts';
+import { requestExit } from '../services/system/lifecycle.ts';
 import { findModel } from '../services/tagger/models.ts';
 import { resetIoBackoff } from '../services/tagger/readBackoff.ts';
 import { pickFolder } from '../system/pickFolder.ts';
@@ -361,7 +366,7 @@ export const systemCommands = [
     },
   }),
 
-  // ---------------------------------------------------------------- 在这台电脑的屏幕上弹东西（desktop：局域网上的设备拿不到）
+  // ---------------------------------------------------------------- 这台电脑上的操作（desktop：局域网上的设备拿不到）
   defineCommand({
     name: 'system.pickFolder',
     summary: '由后端弹出系统「选择文件夹」对话框（演示模式也会弹，但添加文件夹会被拒绝）；取消时 path 为 null',
@@ -372,6 +377,49 @@ export const systemCommands = [
     idempotent: false,
     http: [{ method: 'POST', path: '/api/system/pick-folder' }],
     run: async () => ({ path: await pickFolder() }),
+  }),
+  // 开机启动、重启、退出（设置 →「开机启动」，services/system/autostart.ts、lifecycle.ts）
+  defineCommand({
+    name: 'system.setAutostart',
+    summary: '开机启动：登录 Windows 后在后台启动这一份 Emaki（「启动」文件夹里的快捷方式，跟着这次的启动方式）；只支持 Windows',
+    input: AutostartInput,
+    scope: 'desktop',
+    undoable: false,
+    barrier: false,
+    idempotent: false,
+    http: [{ method: 'PUT', path: '/api/system/autostart' }],
+    run: async (_e, input): Promise<SetAutostartResponse> => {
+      const status = await setAutostart(input.enabled);
+      return { ok: true, message: status.enabled ? '登录 Windows 后会在后台启动 Emaki' : '已关闭开机启动', status };
+    },
+  }),
+  defineCommand({
+    name: 'system.restart',
+    summary: '重启 Emaki（正在跑的后台任务会中断）：start.mjs、npm run dev 启动的才行',
+    input: EmptyInput,
+    scope: 'desktop',
+    undoable: false,
+    barrier: false,
+    idempotent: false,
+    http: [{ method: 'POST', path: '/api/system/restart' }],
+    run: () => {
+      requestExit('restart');
+      return { ok: true as const, message: '正在重启 Emaki…' };
+    },
+  }),
+  defineCommand({
+    name: 'system.quit',
+    summary: '退出 Emaki（正在跑的后台任务会中断；退出以后手机连不上，要用时重新启动）',
+    input: EmptyInput,
+    scope: 'desktop',
+    undoable: false,
+    barrier: false,
+    idempotent: false,
+    http: [{ method: 'POST', path: '/api/system/quit' }],
+    run: () => {
+      requestExit('quit');
+      return { ok: true as const, message: 'Emaki 正在退出' };
+    },
   }),
 ];
 
@@ -401,5 +449,13 @@ export const systemQueries = [
     scope: 'settings',
     http: [{ method: 'GET', path: '/api/tagger/promotable' }],
     run: (e, input) => promotableSuggestions(e, input.kind),
+  }),
+  defineQuery({
+    name: 'system.autostart',
+    summary: '开机启动的状态（「启动」文件夹里的快捷方式指向哪、任务管理器里禁用了没有），和这次 Emaki 是怎么启动的',
+    input: EmptyInput,
+    scope: 'desktop',
+    http: [{ method: 'GET', path: '/api/system/autostart' }],
+    run: (): Promise<AutostartStatus> => autostartStatus(),
   }),
 ];

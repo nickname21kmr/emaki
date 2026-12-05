@@ -1,18 +1,63 @@
 // 一键启动（T23）：检查 Node → 在后端的端口上起「启动页」并打开窗口 → 按需安装依赖 → 按需构建前端 → 启动后端（同时托管前端）
 // → 后端准备好监听时启动页把端口让给它，窗口里的启动页自己换成应用。
 // 已在运行时只打开浏览器；另一个 Emaki 正在启动时直接退出。只用 Node 内置模块，不需要 tsx。
-// 用法：node scripts/start.mjs [--rebuild] [--demo] [--no-open] [--app]；Windows 上双击仓库根目录的 start.bat。
+// 用法：node scripts/start.mjs [--rebuild] [--demo] [--no-open] [--app] [--background [--dev]]；Windows 上双击仓库根目录的 start.bat。
 // --app：用 Edge / Chrome 的应用窗口打开（像桌面程序，没有地址栏），关掉这个窗口后端也跟着退出。桌面快捷方式用的就是它。
+// --background：开机启动用（设置 →「开机启动」在「启动」文件夹里放的快捷方式就是它，apps/server/src/services/system/autostart.ts）。
+//   不开浏览器、不留窗口：马上在后台再起一份没有控制台窗口的自己，这一份随即退出；后台那份照常准备、启动后端，
+//   输出写到数据目录的 logs/emaki.log。后端跑过 1 分钟以后崩了，3 秒后再拉起来；在设置里点「退出」就跟着退出。
+//   --dev：后台跑 npm run dev（开发时用，前端在 5173，和手动跑的一样），不另外准备依赖和前端。
+// 后端以 RESTART_CODE 退出（设置里点了「重启」）时重新占上端口放启动页、准备依赖和前端，再拉起来（窗口、后台都一样）。
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createSplashServer, probe } from './splash-server.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const args = new Set(process.argv.slice(2));
-const log = (msg) => console.log(`[Emaki] ${msg}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** 和 apps/server/src/services/system/lifecycle.ts 的同名常量一样 */
+const RESTART_CODE = 75;
+
+// 和后端一样读仓库根目录的 .env（已有的环境变量优先）
+try {
+  process.loadEnvFile(path.join(root, '.env'));
+} catch {}
+const dataDir = path.resolve(root, process.env.EMAKI_DATA_DIR ?? 'data');
+
+// ---------------------------------------------------------------- 开机启动：先把自己放到后台
+// detached：Windows 上是没有控制台的进程（不会弹窗口，也不随这个窗口关掉），别的系统上是新的会话。
+// 后台那份起的子进程都用管道接输出、windowsHide：它们拿到的是没有窗口的控制台，再往下起的进程（识别、插件、npm）跟着它，也不弹窗口
+const background = args.has('--background');
+// 后台那份的记号只给它自己看，马上删掉：不传给后端和后端起的进程（AI 助手的 agent 在里面再跑 start.mjs 也是新的一轮）
+const hidden = background && process.env.EMAKI_START_HIDDEN === '1';
+delete process.env.EMAKI_START_HIDDEN;
+if (background && !hidden) {
+  spawn(process.execPath, [import.meta.filename, ...process.argv.slice(2)], {
+    cwd: root,
+    detached: true,
+    windowsHide: true,
+    stdio: 'ignore',
+    env: { ...process.env, EMAKI_START_HIDDEN: '1' },
+  }).unref();
+  process.exit(0);
+}
+
+// 后台跑时的日志：数据目录的 logs/emaki.log，启动时超过 10 MB 就换成 emaki.1.log
+const logFile = hidden ? path.join(dataDir, 'logs', 'emaki.log') : null;
+let out = null;
+if (logFile) {
+  mkdirSync(path.dirname(logFile), { recursive: true });
+  try {
+    if (statSync(logFile).size > 10 * 1024 * 1024) renameSync(logFile, logFile.replace(/\.log$/, '.1.log'));
+  } catch {}
+  out = createWriteStream(logFile, { flags: 'a' });
+}
+const log = (msg) => {
+  if (logFile) appendFileSync(logFile, `[Emaki] ${new Date().toISOString()} ${msg}\n`);
+  else console.log(`[Emaki] ${msg}`);
+};
 
 // ---------------------------------------------------------------- Node 版本
 const major = Number(process.versions.node.split('.')[0]);
@@ -21,15 +66,10 @@ if (major < 22) {
   process.exit(1);
 }
 
-// 和后端一样读仓库根目录的 .env（已有的环境变量优先）
-try {
-  process.loadEnvFile(path.join(root, '.env'));
-} catch {}
 const port = Number(process.env.EMAKI_PORT ?? 5174);
 // 后端监听的地址（apps/server/src/config.ts 的 host）：启动页占的必须是同一个，交接才接得上
 const host = process.env.EMAKI_HOST ?? '127.0.0.1';
 const url = `http://${host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host.includes(':') ? `[${host}]` : host}:${port}`;
-const dataDir = path.resolve(root, process.env.EMAKI_DATA_DIR ?? 'data');
 
 /** 正在跑的 npm（安装依赖 / 构建前端）；窗口提前关掉时要一起结束 */
 let npmChild = null;
@@ -42,15 +82,29 @@ let ready = false;
 /** 谁要求退出的：window = 应用窗口关了，signal = Ctrl+C / 关黑色窗口 */
 let stopping = null;
 
+/** 后台跑时：子进程的输出接到日志里，不要窗口；ipc：给后端留 ipc 通道 */
+function spawnQuiet(cmd, cmdArgs, opts, ipc = false) {
+  const tail = ipc ? ['ipc'] : [];
+  if (!out) return spawn(cmd, cmdArgs, { ...opts, stdio: ['inherit', 'inherit', 'inherit', ...tail] });
+  const child = spawn(cmd, cmdArgs, { ...opts, stdio: ['ignore', 'pipe', 'pipe', ...tail], windowsHide: true });
+  child.stdout.pipe(out, { end: false });
+  child.stderr.pipe(out, { end: false });
+  return child;
+}
+
 /** npm 在 Windows 上是 npm.cmd，spawn 必须 shell: true */
 function run(cmd, cmdArgs, env = process.env) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, cmdArgs, { cwd: root, stdio: 'inherit', shell: true, env });
+    const child = spawnQuiet(cmd, cmdArgs, { cwd: root, shell: true, env });
     npmChild = child;
     child.on('exit', (code) => {
       npmChild = null;
       // 窗口关了、是我们结束它的：后面的步骤不做了，等着退出
       if (!stopping) resolve(code ?? 1);
+    });
+    child.on('error', () => {
+      npmChild = null;
+      if (!stopping) resolve(1);
     });
   });
 }
@@ -129,7 +183,7 @@ function openAppWindow() {
 }
 
 function openBrowser() {
-  if (args.has('--no-open')) return;
+  if (args.has('--no-open') || hidden) return;
   if (args.has('--app')) {
     const closed = openAppWindow();
     if (closed) return closed;
@@ -168,6 +222,15 @@ function leaveIfTaken(who) {
   }
 }
 leaveIfTaken(await probe(url));
+
+// ---------------------------------------------------------------- 后台跑 npm run dev（开发时的开机启动）
+if (hidden && args.has('--dev')) {
+  log('在后台运行 npm run dev');
+  // 一路传到后端（dev-watch.mjs 再加 EMAKI_DEV_WATCH=1）：设置里知道这次在后台、日志在哪
+  const code = await run('npm', ['run', 'dev'], { ...process.env, EMAKI_BACKGROUND: '1', EMAKI_LOG_FILE: logFile });
+  log(`npm run dev 退出了（${code}）`);
+  process.exit(code);
+}
 
 // ---------------------------------------------------------------- 启动页
 // 先占住后端的端口、把窗口打开，再做下面的慢步骤：双击后马上有东西看，浏览器的启动也和后端的启动同时进行
@@ -251,7 +314,8 @@ async function fail(reason, code) {
   failCode = code || 1;
   state.stage = 'failed';
   state.error = reason;
-  if (args.has('--no-open')) process.exit(failCode);
+  // 后台没有人看着：原因在日志里
+  if (args.has('--no-open') || hidden) process.exit(failCode);
   // 后端是在交接之后才出的错：端口已经让出去了，重新占上页面才读得到原因
   if (!splash.listening && (await listenSplash())) process.exit(failCode);
   if (!closed) {
@@ -265,22 +329,6 @@ async function fail(reason, code) {
 // 免安装版（scripts/pack-portable.mjs 打的包）：依赖和前端都已经装好、构建好，也没有 npm
 const portable = existsSync(path.join(root, 'portable.json'));
 
-// ---------------------------------------------------------------- 依赖
-const lockHash = createHash('sha256').update(readFileSync(path.join(root, 'package-lock.json'))).digest('hex');
-const hashFile = path.join(root, 'node_modules/.emaki-install-hash');
-if (!portable && (!existsSync(hashFile) || readFileSync(hashFile, 'utf8').trim() !== lockHash)) {
-  state.stage = 'installing';
-  log('正在安装依赖（第一次会比较久）…');
-  const code = await run('npm', ['install']);
-  if (code !== 0) {
-    log('依赖安装失败。国内网络可以先运行：npm config set registry https://registry.npmmirror.com');
-    await fail('依赖安装失败', code);
-  }
-  writeFileSync(hashFile, lockHash);
-  state.stage = 'checking';
-}
-
-// ---------------------------------------------------------------- 前端构建
 /** 目录（或文件）里最新的修改时间 */
 function newest(p) {
   if (!existsSync(p)) return 0;
@@ -293,66 +341,142 @@ function newest(p) {
   }
   return max;
 }
-const built = path.join(root, 'apps/web/dist/index.html');
-const sources = ['apps/web/src', 'apps/web/index.html', 'apps/web/vite.config.ts', 'apps/web/public', 'packages/shared/src'];
-const srcTime = Math.max(...sources.map((p) => newest(path.join(root, p))));
-if (!portable && (args.has('--rebuild') || !existsSync(built) || statSync(built).mtimeMs < srcTime)) {
-  state.stage = 'building';
-  log('正在构建前端…');
-  const code = await run('npm', ['run', 'build']);
-  if (code !== 0) {
-    log('前端构建失败，上面是错误信息。');
-    await fail('界面构建失败', code);
+
+/** 依赖、前端构建：按需做（第一次启动，和设置里点了「重启」以后）。失败交给 fail()，不返回 */
+async function prepare(rebuild) {
+  // ---------------------------------------------------------------- 依赖
+  const lockHash = createHash('sha256').update(readFileSync(path.join(root, 'package-lock.json'))).digest('hex');
+  const hashFile = path.join(root, 'node_modules/.emaki-install-hash');
+  if (!portable && (!existsSync(hashFile) || readFileSync(hashFile, 'utf8').trim() !== lockHash)) {
+    state.stage = 'installing';
+    log('正在安装依赖（第一次会比较久）…');
+    const code = await run('npm', ['install']);
+    if (code !== 0) {
+      log('依赖安装失败。国内网络可以先运行：npm config set registry https://registry.npmmirror.com');
+      await fail('依赖安装失败', code);
+    }
+    writeFileSync(hashFile, lockHash);
+    state.stage = 'checking';
+  }
+
+  // ---------------------------------------------------------------- 前端构建
+  const built = path.join(root, 'apps/web/dist/index.html');
+  const sources = ['apps/web/src', 'apps/web/index.html', 'apps/web/vite.config.ts', 'apps/web/public', 'packages/shared/src'];
+  const srcTime = Math.max(...sources.map((p) => newest(path.join(root, p))));
+  if (!portable && (rebuild || !existsSync(built) || statSync(built).mtimeMs < srcTime)) {
+    state.stage = 'building';
+    log('正在构建前端…');
+    const code = await run('npm', ['run', 'build']);
+    if (code !== 0) {
+      log('前端构建失败，上面是错误信息。');
+      await fail('界面构建失败', code);
+    }
   }
 }
+await prepare(args.has('--rebuild'));
 
 // ---------------------------------------------------------------- 启动后端
 // 直接用当前的 node 加 tsx loader 启动，不走 npm：
 // - 免安装版里没有 npm；
 // - loader 要出现在 execArgv 里，识别子进程（services/tagger/client.ts）才能继承它跑 .ts
-// ipc 通道和 EMAKI_LAUNCHER：后端靠它们请启动页让出端口、听「窗口关了」的通知（apps/server/src/system/launcher.ts）
-state.stage = 'opening';
-server = spawn(process.execPath, ['--import', 'tsx', path.join('apps', 'server', 'src', 'index.ts')], {
-  cwd: root,
-  stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-  env: {
-    ...process.env,
-    EMAKI_DATA_SOURCE: args.has('--demo') || args.has('--mock') ? 'demo' : (process.env.EMAKI_DATA_SOURCE ?? 'sqlite'),
-    // sharp 和文件读写共用 libuv 线程池（见 T04）
-    UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE ?? '8',
-    EMAKI_LAUNCHER: '1',
-  },
-});
-const slow = setTimeout(() => log('后端 60 秒内没有就绪，请查看上面的日志。'), 60_000);
-server.on('message', async (msg) => {
-  if (msg?.type === 'emaki:hello') backendListens = true;
-  if (msg?.type !== 'emaki:before-listen') return;
-  // 后端要监听了：把端口让出来。窗口里的启动页这一瞬连不上，它会接着试
-  await closeSplash();
-  server.send({ type: 'emaki:port-free' }, () => {});
-  // 就绪只用来打日志（窗口早就开了，页面自己会换成应用）：每 100ms 探测一次
-  const alive = () => server.exitCode === null && server.signalCode === null;
-  while (alive() && !stopping && !(await healthy())) await sleep(100);
-  if (!alive() || stopping) return;
-  ready = true;
-  clearTimeout(slow);
-  log(closed ? `Emaki 已启动：${url}（关掉 Emaki 窗口即退出）` : `Emaki 已启动：${url}（关闭这个窗口即退出）`);
-});
-server.on('exit', (code) => {
-  clearTimeout(slow);
-  // 应用窗口关掉后是我们请它退出的：上面等着它，正常结束
-  if (stopping === 'window') return;
-  // 用着用着后端退出了，或者是 Ctrl+C：跟着退出（start.bat 遇到非 0 会停下来等按键）
-  if (ready || stopping) process.exit(code ?? 1);
-  log(`后端没能启动（退出码 ${code ?? '无'}），上面是错误信息。`);
-  void fail(`后端启动时出错了（退出码 ${code ?? '无'}）`, code ?? 1);
-});
+// ipc 通道和 EMAKI_LAUNCHER：后端靠它们请启动页让出端口、听「窗口关了」的通知（apps/server/src/system/launcher.ts），
+// 也靠它知道是这里起的：设置里点「重启」以 RESTART_CODE 退出，这里再拉起来（services/system/lifecycle.ts）
+function startServer() {
+  state.stage = 'opening';
+  backendListens = false;
+  ready = false;
+  const me = spawnQuiet(
+    process.execPath,
+    ['--import', 'tsx', path.join('apps', 'server', 'src', 'index.ts')],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        EMAKI_DATA_SOURCE: args.has('--demo') || args.has('--mock') ? 'demo' : (process.env.EMAKI_DATA_SOURCE ?? 'sqlite'),
+        // sharp 和文件读写共用 libuv 线程池（见 T04）
+        UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE ?? '8',
+        EMAKI_LAUNCHER: '1',
+        // 设置里知道这次在后台、日志在哪；不在后台时去掉从外面带进来的
+        EMAKI_BACKGROUND: hidden ? '1' : undefined,
+        EMAKI_LOG_FILE: logFile ?? undefined,
+      },
+    },
+    true,
+  );
+  server = me;
+  const slow = setTimeout(() => log('后端 60 秒内没有就绪，请查看上面的日志。'), 60_000);
+  me.on('message', async (msg) => {
+    if (msg?.type === 'emaki:hello') backendListens = true;
+    if (msg?.type !== 'emaki:before-listen') return;
+    // 后端要监听了：把端口让出来。窗口里的启动页这一瞬连不上，它会接着试
+    await closeSplash();
+    me.send({ type: 'emaki:port-free' }, () => {});
+    // 就绪只用来打日志（窗口早就开了，页面自己会换成应用）：每 100ms 探测一次
+    const alive = () => me.exitCode === null && me.signalCode === null;
+    while (alive() && !stopping && !(await healthy())) await sleep(100);
+    if (!alive() || stopping) return;
+    ready = true;
+    clearTimeout(slow);
+    log(
+      hidden
+        ? `Emaki 已在后台启动：${url}（在 设置 → 开机启动 里可以重启、退出）`
+        : closed
+          ? `Emaki 已启动：${url}（关掉 Emaki 窗口即退出）`
+          : `Emaki 已启动：${url}（关闭这个窗口即退出）`,
+    );
+  });
+  return new Promise((resolve) => {
+    me.on('exit', (code) => {
+      clearTimeout(slow);
+      resolve(code);
+    });
+    me.on('error', () => {
+      clearTimeout(slow);
+      resolve(1);
+    });
+  });
+}
+
 // SIGHUP：直接关掉这个黑色窗口
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(sig, () => {
     stopping ??= 'signal';
-    // 后端已经没了（启动失败，停在 fail() 等窗口关掉）：没有要等的，直接退出
-    if (server.exitCode !== null || server.signalCode !== null) process.exit(failCode || 130);
+    // 后端已经没了（启动失败，停在 fail() 等窗口关掉；重启的间隙）：没有要等的，直接退出
+    if (!server || server.exitCode !== null || server.signalCode !== null) process.exit(failCode || 130);
     killTree(server, sig);
   });
+}
+
+for (;;) {
+  const started = Date.now();
+  const code = await startServer();
+  // 应用窗口关掉后是我们请它退出的：窗口那边等着它，正常结束
+  if (stopping === 'window') await new Promise(() => {});
+  // Ctrl+C：跟着退出（start.bat 遇到非 0 会停下来等按键）
+  if (stopping) process.exit(code ?? 1);
+  if (code === RESTART_CODE) {
+    log('正在重启 Emaki…');
+    // 重新占上端口放启动页：这时打开、刷新的页面看得到重启到了哪一步
+    state.stage = 'checking';
+    await listenSplash();
+    await prepare(false);
+    continue;
+  }
+  if (!ready) {
+    log(`后端没能启动（退出码 ${code ?? '无'}），上面是错误信息。`);
+    await fail(`后端启动时出错了（退出码 ${code ?? '无'}）`, code ?? 1);
+  }
+  // 设置里点了「退出」
+  if (code === 0) process.exit(0);
+  // 后台没有人看着：跑稳过的崩了就再拉起来；一启动就崩的（库打不开、端口被占）在上面已经当启动失败了
+  if (hidden && Date.now() - started >= 60_000) {
+    log(`后端退出了（${code ?? '无'}），3 秒后重新启动`);
+    await sleep(3000);
+    state.stage = 'checking';
+    await listenSplash();
+    continue;
+  }
+  // 用着用着后端退出了：跟着退出
+  if (hidden) log(`后端退出了（${code ?? '无'}），没有再启动。请查看上面的日志。`);
+  process.exit(code ?? 1);
 }

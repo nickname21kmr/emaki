@@ -60,7 +60,7 @@ describe('注册表的定义', () => {
     }
   });
 
-  it('查询都是只读的 scope、设置、设备管理（手机访问的状态），或者上传前问电脑有没有（upload.check）；HTTP 地址不重复', () => {
+  it('查询都是只读的 scope、设置、设备管理（手机访问的状态）、这台电脑上的（开机启动的状态），或者上传前问电脑有没有（upload.check）；HTTP 地址不重复', () => {
     const seen = new Set<string>();
     for (const d of DEFINITIONS)
       for (const h of d.http ?? []) {
@@ -68,7 +68,9 @@ describe('注册表的定义', () => {
         expect(seen.has(key), key).toBe(false);
         seen.add(key);
       }
-    for (const d of DEFINITIONS.filter((x) => x.kind === 'query')) expect(['read', 'settings', 'devices', 'upload'], d.name).toContain(d.scope);
+    for (const d of DEFINITIONS.filter((x) => x.kind === 'query')) expect(['read', 'settings', 'devices', 'desktop', 'upload'], d.name).toContain(d.scope);
+    // desktop 的查询只有开机启动的状态（快捷方式、日志的位置是这台电脑上的事，手机上不显示这一节）
+    expect(DEFINITIONS.filter((x) => x.kind === 'query' && x.scope === 'desktop').map((x) => x.name)).toEqual(['system.autostart']);
   });
 });
 
@@ -177,6 +179,9 @@ describe('MCP 工具从注册表生成（附录 #35）', () => {
       'history.revertChange',
       'library.reveal',
       'system.pickFolder',
+      'system.setAutostart',
+      'system.restart',
+      'system.quit',
       'catalog.markSeen',
     ])
       expect(names.has(toolName(c)), c).toBe(false);

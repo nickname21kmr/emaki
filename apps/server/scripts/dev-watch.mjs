@@ -8,6 +8,8 @@
 // 看 apps/server/src 和 packages/shared/src 下的源码（node_modules 变了要自己重启，装了新依赖时本来就要）。同样的道理，
 // 扫描图库时比对大小和修改时间、只改属性不算改动的，见 services/watch/LibraryWatcher.ts（docs/TASKS.md T25）。
 // 后端自己退出（崩了）时不自动拉起，等代码改了再启动，和 node --watch 一样。参数原样传给后端。
+// 设置 →「开机启动」里点重启、退出（services/system/lifecycle.ts）：后端经 IPC 发 emaki:restart（这里重启后端）、
+// emaki:quit（这里关掉后端再退出，concurrently -k 带着前端一起退，整个 npm run dev 结束）。
 import { spawn } from 'node:child_process';
 import { readdirSync, statSync, watch } from 'node:fs';
 import path from 'node:path';
@@ -48,8 +50,22 @@ function start() {
   const me = spawn(process.execPath, ['--import', 'tsx', 'src/index.ts', ...process.argv.slice(2)], {
     cwd: server,
     stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+    // 后端据此知道重启、退出要找这里（services/system/lifecycle.ts）
+    env: { ...process.env, EMAKI_DEV_WATCH: '1' },
   });
   child = me;
+  me.on('message', (m) => {
+    if (child !== me) return;
+    const type = m?.type;
+    if (type === 'emaki:restart') {
+      log('设置里点了重启，重启后端');
+      void stopChild().then(start);
+    } else if (type === 'emaki:quit') {
+      log('设置里点了退出');
+      clearTimeout(timer);
+      void stopChild().then(() => process.exit(0));
+    }
+  });
   me.on('exit', (code, signal) => {
     if (child !== me) return; // 重启时是这里关掉的
     child = null;

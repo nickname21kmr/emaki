@@ -9,6 +9,7 @@ import type {
   AddLibraryRootBody,
   AlbumSyncInfo,
   ApiError,
+  AutostartStatus,
   BulkCollectionsBody,
   BulkImagesBody,
   ChangeEntry,
@@ -73,6 +74,7 @@ import type {
   Scope,
   SearchResponse,
   Settings,
+  SetAutostartResponse,
   SourceModePreview,
   StartJobBody,
   TagPhraseResponse,
@@ -211,6 +213,7 @@ const get = <T>(path: string, params?: object) => request<T>('GET', `${path}${to
 const post = <T>(path: string, body: unknown = {}) => request<T>('POST', path, body);
 const patch = <T>(path: string, body: unknown) => request<T>('PATCH', path, body);
 const del = <T>(path: string) => request<T>('DELETE', path);
+const put = <T>(path: string, body: unknown) => request<T>('PUT', path, body);
 
 /**
  * 缩略图生成方式的版本，拼在缩略图地址里（tv）。换缩略图生成方式时加一（档位、画质、缩放的做法）。
@@ -316,6 +319,11 @@ export const api = {
   me: () => get<Me>('/me'),
   /** 由后端弹出系统「选择文件夹」对话框；用户取消时 path 为 null */
   pickFolder: () => post<PickFolderResponse>('/system/pick-folder'),
+  /** 设置 →「开机启动」：登录 Windows 后在后台启动；重启、退出 Emaki（都只在这台电脑上） */
+  autostart: () => get<AutostartStatus>('/system/autostart'),
+  setAutostart: (enabled: boolean) => put<SetAutostartResponse>('/system/autostart', { enabled }),
+  restartEmaki: () => post<{ ok: true; message: string }>('/system/restart'),
+  quitEmaki: () => post<{ ok: true; message: string }>('/system/quit'),
   /** 移到图库里的某个文件夹（磁盘上真的移动），可撤销 */
   moveImages: (body: MoveImagesBody) => post<MutationResult>('/images/move', body),
   /** 移动前先数：服务端会移哪些图（按角色移动时拿这里的 ids 再提交） */

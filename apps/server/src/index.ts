@@ -8,6 +8,7 @@ import type { SqliteDataSource } from './datasource/sqlite/SqliteDataSource.ts';
 import { InternalPlugins } from './services/plugins/internal.ts';
 import { PluginRuntime } from './services/plugins/runtime/host.ts';
 import { KeepAwake } from './services/system/keepAwake.ts';
+import { onExitRequest, setStartedByLauncher } from './services/system/lifecycle.ts';
 import { connectLauncher, listenWhenFree } from './system/launcher.ts';
 import path from 'node:path';
 
@@ -27,6 +28,8 @@ async function openEngine(bus: EventBus): Promise<SqliteDataSource> {
 // 由 scripts/start.mjs 启动时接上它（system/launcher.ts）；npm run dev、直接起后端时是 null。
 // 应用窗口在启动途中就关了：库还没开好，没有要收尾的，直接退出
 const launcher = connectLauncher();
+// 设置 →「开机启动」里的「重启」：启动器起的才能重启（以 RESTART_CODE 退出，它再拉起来）
+setStartedByLauncher(launcher !== null);
 let quit = (): void => process.exit(0);
 launcher?.onShutdown(() => quit());
 
@@ -58,7 +61,8 @@ const awake =
  * 关黑色窗口（Windows 发 SIGHUP，后端比 start.mjs 先收到）、应用窗口关掉后启动器要求退出。
  */
 let exiting = false;
-async function shutdown(hurry: boolean): Promise<void> {
+/** code：设置里点「重启」时是 RESTART_CODE，启动器看到它再拉起来（services/system/lifecycle.ts） */
+async function shutdown(hurry: boolean, code = 0): Promise<void> {
   if (exiting) return;
   exiting = true;
   if (hurry) killAgentTreesSync();
@@ -68,7 +72,7 @@ async function shutdown(hurry: boolean): Promise<void> {
   await app.close();
   await plugins.close();
   await ds.close();
-  process.exit(0);
+  process.exit(code);
 }
 
 try {
@@ -87,6 +91,8 @@ try {
     process.on('message', (m) => {
       if ((m as { type?: string } | null)?.type === 'emaki:shutdown') void shutdown(false);
     });
+  // 设置 →「开机启动」里的重启、退出
+  onExitRequest((code) => void shutdown(false, code));
   // 打不开（端口被占用等）不影响本机入口，原因记在「手机访问」的状态里。
   // 不等它：建 https 应用加 mDNS 广播要 130–160 ms，正好压在首页第一批请求上；它自己排队、出错不抛，关的时候也会等它
   void lan.start();

@@ -414,6 +414,8 @@ export const AccessConfigureInput = z.object({
   port: z.number().int().min(1024).max(65535).optional(),
   name: deviceName.nullable().optional(),
 });
+/** 设置 →「开机启动」的开关（PUT /api/system/autostart） */
+export const AutostartInput = z.object({ enabled: z.boolean() });
 /** 批准一个请求：scopes 不给就是默认的（DEVICE_DEFAULT_SCOPES），name 可以改掉手机报的名字 */
 export const DeviceApproveInput = z.object({ id: Id, scopes: DeviceScopes.optional(), name: deviceName.optional() });
 /** 改设备的名称、权限 */

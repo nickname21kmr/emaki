@@ -77,6 +77,8 @@ export const qk = {
   health: ['health'] as const,
   /** 设置 →「手机访问」和批准提示（GET /api/access）；null = 这个入口上看不了（局域网入口的设备没有 devices 权限） */
   access: ['access'] as const,
+  /** 设置 →「开机启动」（GET /api/system/autostart） */
+  autostart: ['system', 'autostart'] as const,
   uploadTargets: ['uploads', 'targets'] as const,
   uploadBatches: ['uploads', 'batches'] as const,
   albumSync: (deviceId?: string) => ['uploads', 'albums', deviceId ?? 'self'] as const,
@@ -296,6 +298,9 @@ export const useAlbumSync = (deviceId?: string, opts: { enabled?: boolean; poll?
  * 手机访问的状态：开关、端口、地址、等批准的请求、已批准的设备。变化靠 SSE 的 access 事件（lib/events.ts）。
  * 只有本机入口能看：局域网入口上的设备调用是 403，这时返回 null（不报错、不重试，批准提示也就不出现）
  */
+/** 开机启动的状态、这次是怎么启动的：只在这台电脑上（desktop），读一次要跑一下 PowerShell，不自动重取 */
+export const useAutostart = () => useQuery({ queryKey: qk.autostart, queryFn: api.autostart, staleTime: Infinity });
+
 export const useAccessStatus = (enabled = true) =>
   useQuery({
     queryKey: qk.access,
