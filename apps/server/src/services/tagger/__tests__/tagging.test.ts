@@ -12,6 +12,7 @@ import { CopyrightResolver } from '../../catalog/copyrights.ts';
 import { humanizeCharacterTag, humanizeCopyrightTag } from '../../i18n/humanize.ts';
 import { HumanizeLocalizer, type AutoAlias } from '../../i18n/localizer.ts';
 import { shutdownTagger, TaggerClient, TaggerCrashedError, type TaggerLike, type TaggerStartOptions } from '../client.ts';
+import { VramBusyError } from '../../inference/residency.ts';
 import type { HostItemResult } from '../protocol.ts';
 import { resetIoBackoff } from '../readBackoff.ts';
 import { createTagJobRunner, createTagStage, type TagJobDeps } from '../tagJob.ts';
@@ -501,6 +502,13 @@ describe('tagJob', () => {
     await runner(factory)(ctxOf());
     expect(factory.mock.calls.map((c) => [c[0].device, c[0].batchSize])).toEqual([['dml', 2], ['dml', 1]]);
     expect(pending()).toBe(0);
+  });
+
+  it('一张一批还是显存不够（别的程序占着）：不改用 CPU，抛 VramBusyError 等一会儿再试', async () => {
+    const oom = () => new Error('D3D12 failed with 8007000E (E_OUTOFMEMORY)');
+    const factory = vi.fn(async (o: TaggerStartOptions) => scripted(o.device, () => oom(), 5, o.batchSize));
+    await expect(runner(factory)(ctxOf())).rejects.toBeInstanceOf(VramBusyError);
+    expect(factory.mock.calls.map((c) => c[0].device)).not.toContain('cpu');
   });
 
   it('PixAI（一张一批、4 个在途）：坏图后面排着的好图不会被连累成失败', async () => {

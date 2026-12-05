@@ -416,6 +416,70 @@ P4a 把 `reclassifyByPath` 扩成分析唯一的事务内入口 `analyze`，前�
   `Pipeline.register` 支持多个注册者：钩子（`afterTag`、`afterScan`）累加、按注册顺序都调用；同一阶段注册两次直接报错，不再悄悄覆盖。加一种任务：在 `JOB_KINDS` 登记一行，
   在 `services/pipeline.ts` 接上执行体。插件自己登记新任务种类（运行时注册）留到下一阶段和插件形态一起做。
 
+### 7.1 运行模型（2026-12-05）
+
+显卡上跑的模型（识别：PixAI、旧图用的 WD EVA02；姿势：人物检测 + DWPose）都在子进程里用 onnxruntime 跑（DirectML 优先），
+什么时候加载、什么时候关由一处管：`services/inference/residency.ts`（`models`，每种模型一个位置 `tagger`、`pose`）。
+以前识别有自己的单例和 60 秒空闲定时器，姿势每次任务起一个子进程、跑完就关，各管各的。
+
+**方法一套，参数各配**（`services/inference/profiles.ts`，以后加模型照着加一项）：
+
+| 模型 | 显存占用（实测） | 加载 | 用完留多久 |
+|---|---|---|---|
+| 识别（PixAI fp16，每批 8 张） | 2.7 GB | 3.4 秒 | 60 秒 |
+| 旧图识别（WD EVA02 large，每批 8 张） | 3.2 GB | 3.1 秒 | 60 秒 |
+| 姿势（人物检测 YOLOv8m + DWPose-L） | 加载后 0.6 GB，跑完 8 张 1.2 GB | 1.3 秒 | 60 秒 |
+
+实测在 RTX 5070 Ti 16 GB 上（DirectML），读整块卡在用的显存，加载前后、跑完一批后的差取最大的；读数随别的程序浮动 0.3～0.5 GB。
+用完留 60 秒（用户 2026-12-05：一张一张下图时不用每张重新加载；8 GB 显存带 2K 屏寸土寸金，不能常驻），姿势对齐识别。
+
+**规则**：
+
+1. 同一个模型还加载着就直接用；同一个位置换模型（PixAI ↔ WD、出错后改一张一批）先关旧的、等它退出再起新的。
+2. 加载前看放不放得下：要的 = 模型占用 + 预留（600 MB，16 GB 以上的卡 700 MB，ComfyUI 在 Windows 上的数）。
+   不够就先关同一块卡上空闲着的别的模型（最久没用的先关，正在用的不动）。
+3. 还不够（别的程序占着显卡，比如游戏）：这一轮不跑，抛 `VramBusyError`，任务过 60 秒再试（`pipeline.ts` 的 `VRAM_RETRY_MS`）。
+   **不退回 CPU**：别的程序占着显卡时再把 CPU 占满，游戏会很卡（用户 2026-12-05 定的）。跑到一半显卡报显存不够也一样：先改一张一批，
+   能走 WebGPU 的换 WebGPU，还不行就等，不换 CPU（`tagger/resilient.ts`）。
+4. 自动提取姿势时，显卡上放不下两个、识别模型又还在空闲倒计时（刚识别完一张）：等识别模型到点关了再跑（`pose/client.ts` 的 `poseWaitMs`），
+   免得现在关掉它、下一张图来了又重新加载。用户点的马上跑。
+5. 读不到显存（不是 Windows、计数器坏了、还不知道用哪块卡）、在 CPU 上跑的：不判断，只按空闲时间关。
+
+所以不用按显存大小写死档位：16 GB 的卡识别、姿势两个都留着；8 GB 带 2K 屏的放不下两个就一次只留一个；开着游戏放不下就等。
+
+**显存怎么读**（`services/inference/gpuMemory.ts`、`GpuMemory.cs`）：DirectML 的卡什么牌子都有，不能靠 NVIDIA 的工具。
+DXGI 列出显卡和专用显存总量；在用的读性能计数器 `GPU Adapter Memory\Dedicated Usage`（整块卡所有程序一共用的，任务管理器同一个数）。
+DXGI 的 `QueryVideoMemoryInfo` 给的 Budget 是本进程能用多少，不减别的程序占的，不能用。计数器第一次初始化要 1～6 秒，
+所以起一个 PowerShell 常驻着按行问（之后每次几毫秒），5 分钟没人问就关。
+
+**调研**（2026-12-05，成熟的开源软件怎么管内置模型）：
+
+- Ollama：模型空闲 5 分钟卸载（`OLLAMA_KEEP_ALIVE`，每个请求可以单独指定）；最多同时加载 3×显卡数个（`OLLAMA_MAX_LOADED_MODELS`）；
+  加载前估算放不放得下，放不下先卸空闲的。<https://github.com/ollama/ollama/blob/main/docs/faq.md>
+- ComfyUI（读的源码 `comfy/model_management.py`）：默认 NORMAL_VRAM，`--lowvram`、`--novram`、`--highvram` 要手动选，不按显存大小自动切；
+  预留 `EXTRA_RESERVED_VRAM` 400 MB（Windows 600 MB，总量超过 15 GB 再加 100 MB，`--reserve-vram` 可改）；
+  `free_memory` 只在要的比剩的多时才卸载，按「卸载能腾出多少、引用数、大小」排序挑；加载时腾出「要的 ×1.1 + 预留」。
+  <https://github.com/comfyanonymous/ComfyUI/blob/master/comfy/model_management.py>
+- Immich（机器学习服务）：模型空闲 300 秒卸载（`MACHINE_LEARNING_MODEL_TTL`），每 10 秒检查一次。<https://docs.immich.app/install/environment-variables>
+- LM Studio：按需加载（JIT）的模型默认空闲 60 分钟卸载；自动淘汰（默认开）同时只留一个按需加载的模型。<https://lmstudio.ai/docs/app/api/ttl-and-auto-evict>
+- LocalAI：空闲看门狗（默认 15 分钟）、最多同时加载几个后端（超了按最久没用的淘汰）、显存占用阈值回收（默认关）；文档明说显存没法准确估计。
+  <https://localai.io/docs/advanced/vram-management/>
+- InvokeAI：`max_cache_ram_gb`、`max_cache_vram_gb`、`enable_partial_loading`（显存不够时一层一层地搬）、`device_working_mem_gb`。
+  <https://invoke.ai/configuration/low-vram-mode/>
+
+共同的做法：空闲一段时间卸载；加载前看放不放得下，放不下先卸空闲的（最久没用的先卸）；不按卡的大小写死档位。这里照着做，
+只是空闲时间短（60 秒：这里的模型几秒就加载好，LLM 动辄几十秒），显存不够时等而不退回 CPU。
+
+### 7.2 一张一张下图时的任务（2026-12-05）
+
+扫了 3 天的任务记录（command_log 的 `job:*`），Pixiv 插件、手机上传一张一张进图时，每张图后面跟着一串一两秒的任务，侧栏的任务环跳来跳去，其中不少是白跑的：
+
+- 文件夹监听：入库命令放进来的图已经登记过了（大小、修改时间和库里一样），不再为它排扫描；库里没有的新文件、删掉的照常扫（`watch/LibraryWatcher.ts`）。
+- 识别：同一次入库以前有两处都排识别（入库后的 `afterImport` 和同一提交的反应 `queueTagging`），第二轮什么都不识别；现在只由反应排。
+- 查重（每次全库重算）：有新图以后等连续 30 秒没有新图再跑（`DEDUPE_SETTLE_MS`）；启动时补的、用户点的不等。
+- 识别模型用完留 60 秒，一张一张下图时只在第一张加载一次（热的一张 1.6 秒，冷的 4.7 秒）；姿势见 7.1 第 4 条。
+- 侧栏任务环（网页 `lib/events.ts` 的 `jobSlots`）：跑了不到 1 秒的不显示；显示过的结束后留 2 秒，同一条道（显卡、io）接着跑的下一个任务接在同一个位置，下面的图标不挪。
+
 ## 8. 一个实现：演示也跑真实引擎（D4）
 
 **现在是什么**：服务端有两套完整的后端实现，路由层通过 `DataSource` 接口选其一。

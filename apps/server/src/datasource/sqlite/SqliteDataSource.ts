@@ -36,7 +36,7 @@ import type { Change } from '../../propagation/changes.ts';
 import { ChangeEvents, engineReactions, type EngineHooks } from '../../propagation/engine.ts';
 import { clearWork, hasWork, isPaused, markWork, peekWork, setPaused } from '../../propagation/work.ts';
 import { refreshDerived, type DerivedSet } from '../../propagation/versions.ts';
-import { shutdownTagger } from '../../services/tagger/client.ts';
+import { models } from '../../services/inference/residency.ts';
 import { ARTIST_MODEL, artistPendingCount, createArtistJobRunner } from '../../services/tagger/artists.ts';
 import { isModelReady } from '../../services/tagger/download.ts';
 import { findModel } from '../../services/tagger/models.ts';
@@ -456,6 +456,8 @@ export class SqliteDataSource {
     this.scanner = new Scanner({ db, bus, dataDir, requests: this.requests, changes });
     this.pipeline = new Pipeline({
       jobs: () => this.ctx.jobs,
+      // 测试（内存库）里不等新图安静下来，查重马上排
+      ...(opts.memory && { dedupeSettleMs: 0 }),
       requests: this.requests,
       scanner: this.scanner,
       thumbs: this.thumbs,
@@ -657,7 +659,7 @@ export class SqliteDataSource {
     this.events.close();
     // 还能撤销的回收站操作：退出前真的移进系统回收站
     await this.pendingTrash.flushAll();
-    await shutdownTagger(); // 关掉推理子进程，释放显存
+    await models.closeAll(); // 关掉推理子进程（识别、姿势），释放显存
     clearInterval(this.optimizeTimer);
     this.access.close();
     this.danbooru?.offlineCharacters?.close();

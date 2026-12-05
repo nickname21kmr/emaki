@@ -6,6 +6,8 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../../config.ts';
+import { taggerProfile } from '../inference/profiles.ts';
+import { models } from '../inference/residency.ts';
 import { findModel } from './models.ts';
 import type { ChildMsg, HostItemResult, HostThresholds, InitMsg, ReadyMsg } from './protocol.ts';
 
@@ -215,44 +217,24 @@ export async function startTagger(o: TaggerStartOptions): Promise<TaggerClient> 
   return client;
 }
 
-// ---------------------------------------------------------------- 单例
+// ---------------------------------------------------------------- 单例（运行模型的统一管理，services/inference/residency.ts）
 
-let current: { key: string; client: Promise<TaggerClient> } | null = null;
-let idleTimer: NodeJS.Timeout | null = null;
-/** 正在关的子进程（比如还在加载时任务被取消、空闲定时器去关它，要等加载完才关得掉）：起新的之前等它退出 */
-let closing: Promise<void> = Promise.resolve();
-
+/**
+ * 要一个识别客户端：同样设置的已经加载着就直接用；换模型 / 换设备先关旧的、等显存放掉再起新的（两个大模型同时在显存里，8 GB 不够）。
+ * 加载前看显存放不放得下，放不下先关空闲的别的模型（姿势），还不够抛 VramBusyError（任务过一会儿再试，不退回 CPU）
+ */
 export function acquireTagger(o: TaggerStartOptions): Promise<TaggerClient> {
-  if (idleTimer) clearTimeout(idleTimer);
-  idleTimer = null;
   const key = `${o.repo}|${o.device}|${o.batchSize}|${o.noDml ? 'nodml' : ''}`;
-  if (!current || current.key !== key) {
-    // 换模型 / 换设备：等旧子进程退出、显存放掉再起新的（两个大模型同时在显存里，8 GB 不够）
-    const prev = current ? shutdownTagger() : closing;
-    const client = prev.then(() => startTagger(o));
-    current = { key, client };
-    // 启动失败不要把 rejected 的 promise 一直缓存着
-    client.catch(() => {
-      if (current?.client === client) current = null;
-    });
-  }
-  return current.client.then(async (c) => {
-    if (c.alive) return c;
-    current = null;
-    return acquireTagger(o);
-  });
+  // 走 DirectML 的才判断显存：WebGPU（noDml）、CPU 不知道在哪块卡上；还没探测过用哪块卡（第一次）也不判断
+  const adapter = o.device === 'dml' && !o.noDml ? (config.dmlDeviceId ?? readDmlCache(o.modelsDir)) : null;
+  return models.acquire('tagger', key, taggerProfile(o.repo), adapter, () => startTagger(o));
 }
 
-/** 空闲一段时间后关子进程，释放显存（约 3 GB） */
-export function releaseTagger(idleMs = 60_000): void {
-  if (idleTimer) clearTimeout(idleTimer);
-  idleTimer = setTimeout(() => void shutdownTagger(), idleMs);
-  idleTimer.unref();
+/** 用完了：空闲一段时间（默认按模型的配置，60 秒）后关子进程，释放显存（约 3 GB） */
+export function releaseTagger(idleMs?: number): void {
+  models.release('tagger', idleMs);
 }
 
-export async function shutdownTagger(): Promise<void> {
-  const c = current;
-  current = null;
-  if (c) closing = c.client.then((x) => x.dispose()).catch(() => {});
-  await closing;
+export function shutdownTagger(): Promise<void> {
+  return models.close('tagger');
 }

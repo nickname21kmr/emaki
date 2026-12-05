@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { JOB_KINDS, type JobKind } from '@emaki/shared';
 import type { JobContext, JobQueue } from '../core/jobs.ts';
+import { VramBusyError } from './inference/residency.ts';
 import { Pipeline, type PipelineDeps } from './pipeline.ts';
 import type { ScanSummary } from './scan/Scanner.ts';
 
@@ -23,7 +24,7 @@ const ctx = (aborted = false, yielded = false): JobContext => {
   return { signal: c.signal, setTotal() {}, advance() {}, setMessage() {}, shouldYield: () => false, requeue() {}, yielded };
 };
 
-function setup(o: { scan?: ScanSummary; tag?: PipelineDeps['tag']; tagPending?: number; tagReady?: boolean; artists?: { enabled: boolean; pending: number; ready?: boolean }; danbooru?: boolean } = {}) {
+function setup(o: { scan?: ScanSummary; tag?: PipelineDeps['tag']; tagPending?: number; tagReady?: boolean; artists?: { enabled: boolean; pending: number; ready?: boolean }; danbooru?: boolean; dedupeSettleMs?: number } = {}) {
   const enqueued: JobKind[] = [];
   const requeue: JobKind[] = [];
   const jobs = {
@@ -41,6 +42,8 @@ function setup(o: { scan?: ScanSummary; tag?: PipelineDeps['tag']; tagPending?: 
     tag: o.tag ?? { isReady: () => o.tagReady ?? true, pendingCount: () => o.tagPending ?? 0, run: async () => '识别完成' },
     artists: o.artists && { enabled: () => o.artists!.enabled, isReady: () => o.artists!.ready ?? true, pendingCount: () => o.artists!.pending, run: async () => '画师完成' },
     danbooru: o.danbooru === undefined ? undefined : { shouldRunAfterTag: () => o.danbooru, run: async () => '同步完成' },
+    // 查重等新图安静下来再跑：这里的用例不关心等多久（专门的用例给 30 秒）
+    dedupeSettleMs: o.dedupeSettleMs ?? 0,
   } as unknown as PipelineDeps;
   return { pipeline: new Pipeline(deps), enqueued, requeue };
 }
@@ -56,13 +59,104 @@ describe('Pipeline', () => {
     expect(calls).toEqual(['a', 'b', 't1', 't2']);
     expect(() => pipeline.register({ tag: { isReady: () => true, pendingCount: () => 0, run: async () => '' } })).toThrow(/已经注册过/);
   });
-  it('显式导入直接续接缩略图、识别和查重，不再扫描；暂停的识别保持暂停',async()=>{
+  it('显式导入直接续接缩略图，缩略图之后接识别和查重，不再扫描；暂停的识别保持暂停',async()=>{
+    // 识别由同一次提交的反应 queueTagging 排（requestTag），这里不再要一次：识别已经在跑时会多排一轮空的
     const p=setup({tagPending:1});p.pipeline.afterImport();
-    expect(p.enqueued).toEqual(['tag','thumbnail']);
+    expect(p.enqueued).toEqual(['thumbnail']);
     await p.pipeline.runner('thumbnail')(ctx());
-    expect(p.enqueued).toContain('dedupe');expect(p.enqueued).not.toContain('scan');
+    expect(p.enqueued).toContain('tag');expect(p.enqueued).toContain('dedupe');expect(p.enqueued).not.toContain('scan');
     const paused=setup({tagPending:1});paused.pipeline.notePaused('tag');paused.pipeline.afterImport();
-    expect(paused.enqueued).toEqual(['thumbnail']);
+    await paused.pipeline.runner('thumbnail')(ctx());
+    expect(paused.enqueued).not.toContain('tag');
+  });
+  it('有新图以后，查重等连续 30 秒没有新图再跑；期间又来了新图就接着等', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = setup({ dedupeSettleMs: 30_000 });
+      p.pipeline.afterImport();
+      await p.pipeline.runner('thumbnail')(ctx());
+      expect(p.enqueued).not.toContain('dedupe');
+      await vi.advanceTimersByTimeAsync(20_000);
+      // 第 20 秒又入库了一张：从这时起再等 30 秒
+      p.pipeline.afterImport();
+      await p.pipeline.runner('thumbnail')(ctx());
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(p.enqueued).not.toContain('dedupe');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(p.enqueued.filter((k) => k === 'dedupe')).toEqual(['dedupe']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('显存不够（VramBusyError）：任务不算失败，60 秒后按种类再排一轮；同一种只等一个', async () => {
+    vi.useFakeTimers();
+    try {
+      let busy = true;
+      const p = setup({
+        tagPending: 3,
+        tag: {
+          isReady: () => true,
+          pendingCount: () => 3,
+          run: async () => {
+            if (busy) throw new VramBusyError('识别模型', 3.4 * 1024 ** 3, 1024 ** 3);
+            return '识别完成';
+          },
+        },
+      });
+      await expect(p.pipeline.runner('tag')(ctx())).resolves.toMatch(/显存不够.*过一会儿再试/);
+      await p.pipeline.runner('tag')(ctx());
+      expect(p.enqueued).toEqual([]);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(p.enqueued).toEqual([]);
+      busy = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(p.enqueued).toEqual(['tag']);
+      // 别的错照常抛
+      const q = setup({ tag: { isReady: () => true, pendingCount: () => 1, run: async () => Promise.reject(new Error('坏了')) } });
+      await expect(q.pipeline.runner('tag')(ctx())).rejects.toThrow('坏了');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('补充姿势标签显存不够：请求留着（不调 done），过一会儿接着补', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = setup();
+      const done = vi.fn();
+      p.pipeline.register({
+        poseTags: { enabled: () => true, requested: () => true, pendingCount: () => 5, done, run: async () => Promise.reject(new VramBusyError('识别模型')) },
+      });
+      await p.pipeline.runner('pose-tags')(ctx());
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(p.enqueued).toEqual(['pose-tags']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('识别完自动提取姿势：要等识别模型空下来（waitMs > 0）就到点再看，等的时候不重复排；用户点的马上排', async () => {
+    vi.useFakeTimers();
+    try {
+      const p = setup();
+      let wait = 61_000;
+      p.pipeline.register({ pose: { enabled: () => true, isReady: () => true, pendingCount: () => 4, waitMs: async () => wait, run: async () => '姿势完成' } });
+      await p.pipeline.runner('tag')(ctx());
+      await p.pipeline.runner('tag')(ctx());
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(p.enqueued).toEqual([]);
+      wait = 0; // 识别模型到点关了
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(p.enqueued).toEqual(['pose']);
+      p.pipeline.requestPose();
+      expect(p.enqueued).toEqual(['pose', 'pose']);
+      // 放得下（waitMs 同步给 0）：马上排
+      const q = setup();
+      q.pipeline.register({ pose: { enabled: () => true, isReady: () => true, pendingCount: () => 4, waitMs: () => 0, run: async () => '' } });
+      await q.pipeline.runner('tag')(ctx());
+      expect(q.enqueued).toEqual(['pose']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('设置里打开时：首次模型识别完成后自动排 Pixiv 补充，取消时不排；重启已有待补记录可续跑', async () => {
     const p=setup();

@@ -3,6 +3,8 @@
  * 从 tagJob.ts 拆出来，免得 artists.ts 和 tagJob.ts 互相 import。
  */
 import { TaggerCrashedError, type TaggerLike, type TaggerStartOptions } from './client.ts';
+import { taggerProfile } from '../inference/profiles.ts';
+import { VramBusyError } from '../inference/residency.ts';
 import { findModel } from './models.ts';
 import type { HostItemResult, HostThresholds } from './protocol.ts';
 
@@ -12,6 +14,8 @@ import type { HostItemResult, HostThresholds } from './protocol.ts';
  */
 const GPU_LOST = /887A000[5-7]|887A0020|8007000E|E_OUTOFMEMORY|out of memory|failed to allocate|readback failed|device (?:hung|removed|lost|reset)/i;
 const isGpuLost = (err: unknown) => err instanceof Error && GPU_LOST.test(err.message);
+/** 其中显存不够的那几种：降到一张一批、WebGPU 还不行就等一会儿再试，不改用 CPU（别的程序占着显卡时再占满 CPU，游戏会卡） */
+const OUT_OF_MEMORY = /8007000E|E_OUTOFMEMORY|out of memory|failed to allocate/i;
 
 /** 同设备重开的次数上限（时间窗内），超过就当显卡不稳定，往下降级 */
 const RESTART_LIMIT = 3;
@@ -24,6 +28,7 @@ const MAX_TRIES = 6;
 /**
  * 识别客户端出问题时的处理：
  * - 显卡问题（GPU_LOST）：一批多张的先改成一张一批；还不行、模型能走 WebGPU（PixAI）就换 WebGPU；最后换 CPU。
+ *   显存不够的不换 CPU：抛 VramBusyError，任务过一会儿再试（运行模型的统一管理，services/inference/residency.ts）。
  * - 子进程崩溃 / 请求超时（TaggerCrashedError，不是显卡报错）：多半不是显卡坏了（一张坏图、休眠唤醒后的超时），
  *   先按原样重开；正常运行时 30 分钟内崩到第 3 次才按显卡问题降级。
  * - 崩溃后接下来的请求一个一个发（隔离），这样崩了就知道是谁。单独发连崩两次、而且有证据显卡是好的
@@ -280,6 +285,10 @@ export class ResilientTagger {
       this.toWebgpu = true;
       this.log(`显卡出错（${msg}），改用 WebGPU`);
       return { ...this.opts, noDml: true };
+    }
+    if (lost && OUT_OF_MEMORY.test(msg)) {
+      this.log(`显存不够（${msg}），这一轮先停下，过一会儿再试`);
+      throw new VramBusyError(taggerProfile(this.opts.repo).label);
     }
     this.fellBack = true;
     this.log(`显卡出错（${msg}），改用 CPU`);

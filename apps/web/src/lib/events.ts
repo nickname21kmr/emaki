@@ -1,16 +1,17 @@
-import type {
-  AccessEvent,
-  AccessStatus,
-  CommandEvent,
-  DomainChange,
-  Job,
-  JobItemEvent,
-  LibraryChangedReason,
-  PluginNoticeEvent,
-  ServerEvent,
+import {
+  JOB_KINDS,
+  type AccessEvent,
+  type AccessStatus,
+  type CommandEvent,
+  type DomainChange,
+  type Job,
+  type JobItemEvent,
+  type LibraryChangedReason,
+  type PluginNoticeEvent,
+  type ServerEvent,
 } from '@emaki/shared';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useReducer } from 'react';
 import { toast } from 'sonner';
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
@@ -27,6 +28,8 @@ interface JobsLive {
   items: Record<string, (JobItemEvent & { seq: number })[]>;
   /** 每收到一条 job-item 加 1：侧栏任务环跳一下 */
   beat: number;
+  /** 这边看到每个任务开始跑、结束的时间（本机时钟，侧栏任务环用；不用后端的时间，手机和电脑的钟可能不准） */
+  times: Record<string, JobTimes>;
   upsert: (job: Job) => void;
   pushItem: (item: JobItemEvent) => void;
   /** 用后端的任务列表整个替换（连上 / 重连 SSE 时） */
@@ -37,13 +40,27 @@ export const useLiveJobs = create<JobsLive>((set) => ({
   jobs: {},
   items: {},
   beat: 0,
-  upsert: (job) => set((s) => ({ jobs: { ...s.jobs, [job.id]: job } })),
+  times: {},
+  upsert: (job) =>
+    set((s) => {
+      const prev = s.times[job.id];
+      const running = job.status === 'running';
+      const start = prev?.start ?? (running ? Date.now() : null);
+      const end = running ? null : (prev?.end ?? Date.now());
+      const times = prev && prev.start === start && prev.end === end ? s.times : { ...s.times, [job.id]: { start, end } };
+      return { jobs: { ...s.jobs, [job.id]: job }, times };
+    }),
   pushItem: (item) =>
     set((s) => ({
       beat: s.beat + 1,
       items: { ...s.items, [item.jobId]: [...(s.items[item.jobId] ?? []), { ...item, seq: s.beat + 1 }].slice(-6) },
     })),
-  reset: (jobs) => set({ jobs: Object.fromEntries(jobs.map((j) => [j.id, j])) }),
+  // 连上、重连时已经在跑的当作跑了很久（马上显示），已经结束的不再留
+  reset: (jobs) =>
+    set({
+      jobs: Object.fromEntries(jobs.map((j) => [j.id, j])),
+      times: Object.fromEntries(jobs.map((j) => [j.id, { start: -Infinity, end: j.status === 'running' ? null : -Infinity }])),
+    }),
 }));
 
 /**
@@ -66,15 +83,76 @@ export const isJobRunning = (jobs: Record<string, Job>, kind: Job['kind']): bool
  */
 export const useIsJobRunning = (kind: Job['kind']) => useLiveJobs((s) => isJobRunning(s.jobs, kind));
 
-/** 全部正在运行的任务（侧栏任务环），识别在前 */
-export const useRunningJobs = () =>
-  useLiveJobs(
-    useShallow((s) =>
-      Object.values(s.jobs)
-        .filter((j) => j.status === 'running')
-        .sort((a, b) => (a.kind === 'tag' ? -1 : b.kind === 'tag' ? 1 : 0)),
-    ),
-  );
+export interface JobTimes {
+  start: number | null;
+  end: number | null;
+}
+
+/** 跑了多久才显示任务环：一张一张下图时扫描、缩略图、识别、查重都是一两秒，不显示，侧栏不跟着闪 */
+export const JOB_SHOW_AFTER_MS = 1000;
+/** 显示过的任务结束后环留多久：同一条道接着跑的下一个任务接在同一个位置，下面的图标不挪 */
+export const JOB_LINGER_MS = 2000;
+const LANE_ORDER = ['gpu', 'io', 'plugin'] as const;
+
+export interface JobSlot {
+  /** 位置（React key）：按任务道分，同一条道上接连的任务共用一个位置 */
+  key: string;
+  job: Job;
+  /** 0～1；不知道总量是 null（转圈） */
+  progress: number | null;
+}
+
+/**
+ * 侧栏任务环显示哪些（纯函数，好测）：跑了不到 1 秒的不显示；显示过的结束后留 2 秒（完成的显示满环）。
+ * 显卡道（识别、姿势）在前，然后 io 道、插件。next：下一次要变的时间（到点重新算），没有是 null
+ */
+export function jobSlots(jobs: Job[], times: Record<string, JobTimes>, now: number): { slots: JobSlot[]; next: number | null } {
+  const slots: JobSlot[] = [];
+  let next: number | null = null;
+  const later = (t: number) => {
+    if (t > now && (next === null || t < next)) next = t;
+  };
+  for (const lane of LANE_ORDER) {
+    const inLane = jobs.filter((j) => (JOB_KINDS[j.kind]?.lane ?? 'io') === lane);
+    const shown: { job: Job; start: number }[] = [];
+    for (const job of inLane) {
+      const start = times[job.id]?.start ?? -Infinity;
+      if (job.status !== 'running') continue;
+      if (start + JOB_SHOW_AFTER_MS <= now) shown.push({ job, start });
+      else later(start + JOB_SHOW_AFTER_MS);
+    }
+    shown.sort((a, b) => a.start - b.start);
+    shown.forEach(({ job }, i) => slots.push({ key: `${lane}:${i}`, job, progress: job.total ? job.progress / job.total : null }));
+    if (shown.length) continue;
+    // 这条道上刚结束、显示过的（跑了 1 秒以上）：留一会儿
+    let recent: { job: Job; end: number } | null = null;
+    for (const job of inLane) {
+      const t = times[job.id];
+      if (job.status === 'running' || t?.start == null || t.end == null) continue;
+      if (t.end - t.start < JOB_SHOW_AFTER_MS || t.end + JOB_LINGER_MS <= now) continue;
+      if (!recent || t.end > recent.end) recent = { job, end: t.end };
+    }
+    if (recent) {
+      const { job, end } = recent;
+      slots.push({ key: `${lane}:0`, job, progress: job.status === 'done' ? 1 : job.total ? job.progress / job.total : 0 });
+      later(end + JOB_LINGER_MS);
+    }
+  }
+  return { slots, next };
+}
+
+/** 侧栏、手机「更多」里的任务环（jobSlots），到点自己刷新 */
+export function useJobSlots(): JobSlot[] {
+  const { jobs, times } = useLiveJobs(useShallow((s) => ({ jobs: s.jobs, times: s.times })));
+  const [, tick] = useReducer((x: number) => x + 1, 0);
+  const { slots, next } = jobSlots(Object.values(jobs), times, Date.now());
+  useEffect(() => {
+    if (next === null) return;
+    const t = setTimeout(tick, Math.max(0, next - Date.now()) + 20);
+    return () => clearTimeout(t);
+  }, [next]);
+  return slots;
+}
 
 /** 会随识别进度重新排序的列表：作品、Top 角色、最近在收 */
 const isRankQuery = (key: readonly unknown[]) => key[0] === 'works' || (key[0] === 'characters' && key[1] === 'top');

@@ -21,7 +21,11 @@ export class LibraryWatcher {
   private readonly watchers = new Map<number, FSWatcher>();
   /** 需要 stat 才知道是不是目录的路径（目录新增、改名、删除） */
   private readonly unknown = new Map<string, { rootId: number; rel: string }>();
-  /** 图片的 change 事件：flush 时比对大小和修改时间，没变就不扫 */
+  /**
+   * 图片的事件（新增、修改、删除）：flush 时比对库里记的大小和修改时间，对得上就不扫。
+   * 只改了属性的（备份、杀毒）是这样；刚由入库命令放进来、已经登记过的（插件下载、手机上传）也是这样——
+   * 以前每下一张图都要再排一次扫描，扫完「新增 0」（2026-12-05 量过：3 天 272 次扫描全是这样）
+   */
   private readonly touched = new Map<string, { rootId: number; rel: string }>();
   private roots: WatchedRoot[] = [];
   private debounceTimer: NodeJS.Timeout | null = null;
@@ -46,8 +50,9 @@ export class LibraryWatcher {
       /** 可达性检查间隔，默认 60 秒 */
       reachMs?: number;
       /**
-       * 库里记录的大小和修改时间。给了它，图片的 change 事件只有在大小或修改时间真的变了才标脏——
-       * 备份 / 同步软件、杀毒、索引器经常只改文件属性，不过滤的话会每隔几秒触发一次扫描，把识别任务一直打断
+       * 库里记录的大小和修改时间。给了它，图片的事件只有在库里没有、大小或修改时间真的变了、或者文件不在了才标脏——
+       * 备份 / 同步软件、杀毒、索引器经常只改文件属性；入库命令放进来的文件也已经登记过了。
+       * 不过滤的话会每隔几秒触发一次扫描，把识别任务一直打断
        */
       known?: (rootId: number, rel: string) => { bytes: number; modified_at: string } | undefined;
     },
@@ -123,7 +128,7 @@ export class LibraryWatcher {
     if (segs.slice(0, -1).some(isSkippedDirName) || (!isImageFile(last) && isSkippedDirName(last))) return;
     if (pathKey(toAbs(root.path, rel)).startsWith(this.dataKey + '/')) return;
     if (isImageFile(last)) {
-      if (event === 'change' && this.d.known) this.touched.set(`${root.id}
+      if (this.d.known) this.touched.set(`${root.id}
 ${rel}`, { rootId: root.id, rel });
       else this.d.requests.addDirty({ rootId: root.id, relDir: parentRel(rel), recursive: false });
     } else if (event === 'rename') {
@@ -167,7 +172,8 @@ ${rel}`, { rootId: root.id, rel });
       if (!root) continue;
       const row = this.d.known?.(rootId, rel);
       const st = row && (await stat(toAbs(root.path, rel)).catch(() => null));
-      if (row && st && st.size === row.bytes && isoFromMs(st.mtimeMs) === row.modified_at) continue; // 只改了属性
+      // 库里有、文件还在、大小和修改时间都对得上：只改了属性，或者是入库命令刚登记过的
+      if (row && st && st.size === row.bytes && isoFromMs(st.mtimeMs) === row.modified_at) continue;
       this.d.requests.addDirty({ rootId, relDir: parentRel(rel), recursive: false });
     }
     if (this.d.requests.pending) this.d.enqueueScan();
